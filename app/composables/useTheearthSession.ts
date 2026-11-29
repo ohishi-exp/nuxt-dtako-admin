@@ -99,6 +99,23 @@ export function theearthSessionErrorStatus(e: unknown): number | null {
   return typeof status === 'number' ? status : null
 }
 
+/** `storage` listener をタブにつき 1 回だけ張るための印 (composable は
+ * ページ・部品ごとに何度も呼ばれる)。 */
+let storageListenerInstalled = false
+
+/** localStorage の値を読む。壊れた JSON・token の無い値は null。 */
+function parseStoredSession(raw: string): TheearthAccountSession | null {
+  try {
+    const s = JSON.parse(raw) as Partial<TheearthAccountSession> | null
+    return s && typeof s.token === 'string' && s.token
+      ? { compId: String(s.compId ?? ''), userName: String(s.userName ?? ''), token: s.token }
+      : null
+  }
+  catch {
+    return null
+  }
+}
+
 /** 直前のログインで既存セッションを強制ログアウト (kick) したかどうか。
  * ライセンス数超過時の自動 kick (worker `theearth-client.ts` の login() 参照) を
  * フロントで可視化するために使う。 */
@@ -134,6 +151,30 @@ export function useTheearthSession(apiPrefix: string) {
     }
   }
 
+  // ★ 別タブとの token 同期 (タブ同士の kick 合い対策)。worker 側の
+  //   DO はアカウントごとにセッションレコードを **1 件しか持たず**、ログインのたびに
+  //   token を作り直す。useState はタブごとなので、日報編集と DVR 地図を別タブで
+  //   開いたまま片方でログインし直すと、もう片方は古い token のまま 401 → ログイン
+  //   → 今度は最初のタブが 401…と交互に追い出し合っていた。localStorage は全タブ
+  //   共有なので、書き換わったら (= 別タブがログインした) 新しい token に乗り換える。
+  //   null への書き換え (別タブのログアウト/失効) は追わない — こちらの token が
+  //   まだ有効なら使い続け、無効なら次の 401 で expireSession が拾う。
+  if (import.meta.client && !storageListenerInstalled) {
+    storageListenerInstalled = true
+    window.addEventListener('storage', (ev) => {
+      if (ev.key !== STORAGE_KEY || !ev.newValue) return
+      const next = parseStoredSession(ev.newValue)
+      if (next) adoptSession(next)
+    })
+  }
+
+  /** 別タブがログインして作った token に乗り換える (ログイン欄は閉じる)。 */
+  function adoptSession(next: TheearthAccountSession) {
+    session.value = next
+    loginError.value = null
+    showLoginPanel.value = false
+  }
+
   function persistSession(s: TheearthAccountSession | null) {
     session.value = s
     try {
@@ -154,6 +195,16 @@ export function useTheearthSession(apiPrefix: string) {
     }
     catch {
       session.value = null
+    }
+  }
+
+  function readStoredSession(): TheearthAccountSession | null {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY)
+      return raw ? parseStoredSession(raw) : null
+    }
+    catch {
+      return null
     }
   }
 
@@ -212,6 +263,14 @@ export function useTheearthSession(apiPrefix: string) {
   /** 401 (token/theearth セッション切れ) を受けた時の共通処理。ページ側のデータ破棄は
    * `watch(session)` (null 遷移) で行う。 */
   function expireSession(message: string) {
+    // 401 の原因が「別タブのログインで token が作り直された」だけなら、
+    // localStorage に新しい token が入っている — ログイン欄を出さずに乗り換える。
+    // ここで localStorage を消すと、その別タブの有効な token まで巻き添えにする。
+    const stored = readStoredSession()
+    if (stored && stored.token !== session.value?.token) {
+      adoptSession(stored)
+      return
+    }
     persistSession(null)
     loginError.value = message
     showLoginPanel.value = true
