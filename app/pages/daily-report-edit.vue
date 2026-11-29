@@ -218,7 +218,7 @@ const route = useRoute()
  * から開いたとき、その行を強調し、ログイン済みなら検索を自動で走らせる。 */
 const targetOpeNo = ref<string | null>(null)
 /** 名指しの運行で自動検索を 1 回だけ走らせたか (ログイン後の再検索を繰り返さない) */
-let targetSearched = false
+const targetSearch = createOnceGate()
 
 /** `?from=&to=&driver=&vehicleCd=&unko_no=` のどれかがあれば検索条件に入れて true。車輌CD は query の値が
  * `VEHICLE_CD_RE` に合えばそれ、合わなければ空にする (保存値を混ぜない)。
@@ -1580,19 +1580,27 @@ async function saveReviseDriver() {
 
 /** `?unko_no=` で開いたときだけ、ログイン済みになった時点で 1 回検索する */
 function searchTargetOnce() {
-  if (!targetOpeNo.value || targetSearched || !session.value) return
-  targetSearched = true
+  if (!targetOpeNo.value || !session.value || !targetSearch.take()) return
+  const tokenBefore = session.value.token
   // 当たった行が 1 件だけなら「作業を編集」を開く (旅費の計算に効くのは作業 = イベントなので)
   loadList().then(() => {
+    // 検索がセッション切れ (401) で空振りした — 札を戻し、ログインし直した時点
+    // (または別タブの token に乗り換えた今) にもう一度走らせる。戻さないと、古い token が
+    // localStorage に残ったまま開いたとき、ログイン後に修正の画面が開かない。
+    if (session.value?.token !== tokenBefore) {
+      targetSearch.release()
+      searchTargetOnce()
+      return
+    }
     const row = pickTargetRow(rows.value, targetOpeNo.value)
-    if (row && session.value) openWorkModal(row)
+    if (row) openWorkModal(row)
   })
 }
 watch(session, searchTargetOnce)
 
 /** 名指しの運行が一覧に出たか (検索が終わって 1 行も当たらなければ知らせる) */
 const targetMissing = computed(() =>
-  targetOpeNo.value !== null && targetSearched && !listLoading.value && !listError.value
+  targetOpeNo.value !== null && targetSearch.isTaken() && !listLoading.value && !listError.value
   && !rows.value.some(r => isTargetRow(r.operationNo, targetOpeNo.value)))
 
 onMounted(() => {

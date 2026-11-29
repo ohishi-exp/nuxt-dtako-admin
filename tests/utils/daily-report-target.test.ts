@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseTargetOpeNo, isTargetRow, pickTargetRow } from '~/utils/daily-report-target'
+import { parseTargetOpeNo, isTargetRow, pickTargetRow, createOnceGate } from '~/utils/daily-report-target'
 
 describe('parseTargetOpeNo', () => {
   it('23 桁は先頭 22 桁にする', () => {
@@ -44,5 +44,23 @@ describe('pickTargetRow', () => {
   })
   it('target が null なら null', () => {
     expect(pickTargetRow([a], null)).toBeNull()
+  })
+})
+
+describe('createOnceGate', () => {
+  it('1 回目だけ true、以降は false', () => {
+    const g = createOnceGate()
+    expect(g.isTaken()).toBe(false)
+    expect(g.take()).toBe(true)
+    expect(g.isTaken()).toBe(true)
+    expect(g.take()).toBe(false)
+  })
+  it('release すると (セッション切れで空振りした後) もう 1 回 take できる', () => {
+    const g = createOnceGate()
+    g.take()
+    g.release()
+    expect(g.isTaken()).toBe(false)
+    expect(g.take()).toBe(true)
+    expect(g.take()).toBe(false)
   })
 })
