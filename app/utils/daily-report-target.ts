@@ -23,3 +23,34 @@ export function pickTargetRow<T extends { operationNo: string }>(rows: readonly 
   const hits = rows.filter(r => isTargetRow(r.operationNo, target))
   return hits.length === 1 ? hits[0]! : null
 }
+
+/**
+ * `?unko_no=` で開いたときの自動検索を **1 回だけ** 走らせるための札。
+ *
+ * ★ 走らせた結果、セッションが切れていた (401 → ログイン欄) ときは `release` で札を戻す。
+ *   戻さないと、localStorage に古い token が残った状態で開いたとき「ログイン済み」と見て
+ *   1 回を使い切り、ログインし直しても修正の画面が開かない (2026-11-29 報告)。
+ */
+export interface OnceGate {
+  /** まだ使っていなければ使って true。使用済みなら false */
+  take(): boolean
+  /** 使用済みを取り消す (次の `take` が true になる) */
+  release(): void
+  /** 使用済みか */
+  isTaken(): boolean
+}
+
+export function createOnceGate(): OnceGate {
+  let taken = false
+  return {
+    take() {
+      if (taken) return false
+      taken = true
+      return true
+    },
+    release() {
+      taken = false
+    },
+    isTaken: () => taken,
+  }
+}
