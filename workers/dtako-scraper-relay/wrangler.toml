@@ -65,6 +65,12 @@ entrypoint = "KyuyoAuthEntrypoint"
 binding = "ICHIBAN_KYUYO"
 service = "ichibanboshi-kyuyo"
 
+# 一番星 Worker。乗務員マスタ同期が社員の退職日 (社員ﾏｽﾀ.退職年月日) を取る (GET /api/leave/employees だけ。
+# 認可は binding で届くことそのもの)。ICHIBAN_KYUYO と同じく top-level (本番) にだけ置く。
+[[services]]
+binding = "ICHIBAN_DB"
+service = "ichibanboshi-ichiban"
+
 # Browser Rendering — 最低賃金 年間レポートの HTML → PDF だけに使う (named env は継承しないので個別に宣言)。
 [browser]
 binding = "BROWSER"

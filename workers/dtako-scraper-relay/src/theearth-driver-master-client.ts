@@ -121,6 +121,9 @@ export interface EmployeeUpsertItem {
   license_issue_date: string | null;
   /** `YYYY-MM-DD`。 */
   license_expiry_date: string | null;
+  /** 退職日 `YYYY-MM-DD` (在籍は null)。一番星で見つかった社員にだけ付ける (`attachRetireDates`)。
+   * **付けない = alc はその社員の退職日を触らない** */
+  retire_date?: string | null;
 }
 
 /** `parseDriverMasterPage` の戻り。 */
