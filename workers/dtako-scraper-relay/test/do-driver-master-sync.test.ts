@@ -387,7 +387,38 @@ describe('一番星の退職日 (ICHIBAN_DB が在る本番だけ)', () => {
     expect(sent.items[0]!.retire_date).toBe('2023-02-27')
     // 一番星に居ない社員にはキーごと付けない (alc は退職日を触らない)
     expect('retire_date' in sent.items[1]!).toBe(false)
-    expect(await res.json()).toMatchObject({ ok: true, retire_dates: { matched: 1, retired: 1, name_mismatch: [] } })
+    // theearth に居ない社員が一番星に居なければ retire_dates は送らない
+    expect('retire_dates' in sent).toBe(false)
+    expect(await res.json()).toMatchObject({
+      ok: true,
+      retire_dates: { matched: 1, retired: 1, name_mismatch: [], outside: 0, outside_dropped: 0, outside_updated: null },
+    })
+  })
+
+  it('★ theearth に居ない社員の退職日は retire_dates として送り、alc で変わった件数を応答に載せる', async () => {
+    stubTheearth()
+    const ichiban = {
+      fetch: async () =>
+        Response.json({
+          data: [
+            { employee_code: '1009', employee_name: '丁野 一郎', retire_date: null },
+            { employee_code: '2001', employee_name: '外部 次郎', retire_date: '2022-10-02' },
+          ],
+        }),
+    }
+    const { calls, run } = makeDO(
+      { status: 200, body: '{"created":0,"updated":1,"skipped":[],"retire_dates_updated":1}' },
+      ichiban,
+    )
+
+    const res = await run(ACCOUNT)
+
+    const sent = JSON.parse(calls[0]!.body!) as { retire_dates: unknown }
+    expect(sent.retire_dates).toEqual([{ code: '2001', name: '外部次郎', retire_date: '2022-10-02' }])
+    expect(await res.json()).toMatchObject({
+      ok: true,
+      retire_dates: { matched: 1, outside: 1, outside_dropped: 0, outside_updated: 1 },
+    })
   })
 
   it('★ 一番星が読めなくても同期は止めず、retire_date を付けずに送って理由を応答に載せる', async () => {

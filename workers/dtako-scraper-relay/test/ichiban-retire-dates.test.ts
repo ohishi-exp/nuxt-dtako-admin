@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { attachRetireDates, fetchIchibanEmployees, type IchibanEmployee } from "../src/ichiban-retire-dates";
+import {
+  attachRetireDates,
+  fetchIchibanEmployees,
+  readRetireDatesUpdated,
+  retireDatesOutsideItems,
+  type IchibanEmployee,
+} from "../src/ichiban-retire-dates";
 import type { EmployeeUpsertItem } from "../src/theearth-driver-master-client";
 
 /** 社員はすべて合成値 */
@@ -59,5 +65,28 @@ describe("fetchIchibanEmployees", () => {
     await expect(fetchIchibanEmployees(binding(Response.json({ data: {} })))).rejects.toThrow(
       "一番星の社員の一覧の形が違います (data が配列でない)",
     );
+  });
+});
+
+describe("retireDatesOutsideItems", () => {
+  it("★ items (theearth に居る社員) に無い社員だけを、空白を除いた氏名で返す (社員番号か氏名が空なら送らない)", () => {
+    const rows: IchibanEmployee[] = [
+      ...ICHIBAN,
+      { employee_code: "  ", employee_name: "番号 無し", retire_date: null },
+    ];
+    expect(retireDatesOutsideItems([item("1001", "試験 一郎")], rows)).toEqual([
+      { code: "1002", name: "試験二郎", retire_date: "2023-02-27" },
+      { code: "1003", name: "別人三郎", retire_date: "2020-01-31" },
+    ]);
+  });
+});
+
+describe("readRetireDatesUpdated", () => {
+  it("数なら返し、無い・数でない・JSON でないなら null", () => {
+    expect(readRetireDatesUpdated('{"retire_dates_updated":3}')).toBe(3);
+    expect(readRetireDatesUpdated('{"created":1}')).toBeNull();
+    expect(readRetireDatesUpdated('{"retire_dates_updated":"3"}')).toBeNull();
+    expect(readRetireDatesUpdated("null")).toBeNull();
+    expect(readRetireDatesUpdated("not json")).toBeNull();
   });
 });
