@@ -79,3 +79,43 @@ export function attachRetireDates(items: EmployeeUpsertItem[], ichiban: IchibanE
   });
   return { items: out, matched, retired, name_mismatch: nameMismatch };
 }
+
+/** `bulk-by-code` の `retire_dates` の 1 件 (alc の people-worker が社員番号と氏名で既に居る社員に当てる)。 */
+export interface RetireDateOnlyItem {
+  code: string;
+  /** 空白を除いた一番星の氏名 (alc は空白を除いた氏名がこれで始まる社員にだけ書く) */
+  name: string;
+  retire_date: string | null;
+}
+
+/** 1 回で送れる `retire_dates` の上限 (people-worker の MAX_RETIRE_DATES と同じ) */
+export const MAX_RETIRE_DATE_ONLY_ITEMS = 5000;
+
+/**
+ * theearth の乗務員マスタに居ない社員の退職日 (`bulk-by-code` の `retire_dates`)。
+ *
+ * items に載る社員 (theearth に居る) は `attachRetireDates` で付けるので除く。社員番号か氏名が空の行は送らない。
+ * alc に居ない社員番号も送るが、people-worker は既に居る社員にしか当てない (新しく作らない)。
+ */
+export function retireDatesOutsideItems(items: EmployeeUpsertItem[], ichiban: IchibanEmployee[]): RetireDateOnlyItem[] {
+  const inItems = new Set(items.map((i) => i.code));
+  const out: RetireDateOnlyItem[] = [];
+  for (const e of ichiban) {
+    const code = e.employee_code.trim();
+    const name = squash(e.employee_name ?? "");
+    if (!code || !name || inItems.has(code)) continue;
+    out.push({ code, name, retire_date: e.retire_date });
+  }
+  return out;
+}
+
+/** `bulk-by-code` の応答から `retire_dates_updated` を読む (読めなければ null。古い people-worker は返さない)。 */
+export function readRetireDatesUpdated(text: string): number | null {
+  try {
+    const v = (JSON.parse(text) as { retire_dates_updated?: unknown } | null)?.retire_dates_updated;
+    return typeof v === "number" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
