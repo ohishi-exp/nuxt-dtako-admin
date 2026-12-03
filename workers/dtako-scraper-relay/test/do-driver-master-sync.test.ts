@@ -105,10 +105,14 @@ function stubTheearth(
   })
 }
 
-function makeDO(upstream: { status: number; body: string } | Array<{ status: number; body: string }>) {
+function makeDO(
+  upstream: { status: number; body: string } | Array<{ status: number; body: string }>,
+  ichiban?: { fetch(request: Request): Promise<Response> },
+) {
   const calls: AlcTenantDataInput[] = []
   const queue = Array.isArray(upstream) ? [...upstream] : null
   const env = {
+    ...(ichiban ? { ICHIBAN_DB: ichiban } : {}),
     DTAKO_CONFIG_KV: {
       get: async (key: string) => (key === 'dtako_accounts' ? JSON.stringify(ACCOUNTS) : null),
     },
@@ -362,6 +366,52 @@ describe('DtakoScraperRelayDO#runDriverMasterSync', () => {
     expect((await res.json() as { error: string }).error).toContain('AUTH_WORKER_RPC binding がありません')
     // binding が無いと分かっている時に人のセッションを蹴りにいかない
     expect(fetchCalls).toBe(0)
+  })
+})
+
+describe('一番星の退職日 (ICHIBAN_DB が在る本番だけ)', () => {
+  it('★ 社員番号と氏名が合う社員に retire_date を付けて送り、件数を応答に載せる', async () => {
+    stubTheearth([
+      { cd: '1009', name: '丁野 一郎', issued: '2021/04/01', expires: '2026/05/20' },
+      { cd: '1010', name: '丙川 二郎', issued: '2021/04/01', expires: '2026/05/20' },
+    ])
+    const ichiban = {
+      fetch: async () =>
+        Response.json({ data: [{ employee_code: '1009', employee_name: '丁野一郎', retire_date: '2023-02-27' }] }),
+    }
+    const { calls, run } = makeDO({ status: 200, body: '{"created":0,"updated":2,"skipped":[]}' }, ichiban)
+
+    const res = await run(ACCOUNT)
+
+    const sent = JSON.parse(calls[0]!.body!) as { items: Array<Record<string, unknown>> }
+    expect(sent.items[0]!.retire_date).toBe('2023-02-27')
+    // 一番星に居ない社員にはキーごと付けない (alc は退職日を触らない)
+    expect('retire_date' in sent.items[1]!).toBe(false)
+    expect(await res.json()).toMatchObject({ ok: true, retire_dates: { matched: 1, retired: 1, name_mismatch: [] } })
+  })
+
+  it('★ 一番星が読めなくても同期は止めず、retire_date を付けずに送って理由を応答に載せる', async () => {
+    stubTheearth()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const ichiban = { fetch: async () => new Response('down', { status: 503 }) }
+    const { calls, run } = makeDO({ status: 200, body: '{"created":0,"updated":1,"skipped":[]}' }, ichiban)
+
+    const res = await run(ACCOUNT)
+
+    const sent = JSON.parse(calls[0]!.body!) as { items: Array<Record<string, unknown>> }
+    expect('retire_date' in sent.items[0]!).toBe(false)
+    expect(await res.json()).toMatchObject({
+      ok: true,
+      retire_dates: { error: 'Error: 一番星の社員の一覧が HTTP 503 を返しました' },
+    })
+    expect(warn.mock.calls.some(([line]) => String(line).includes('retire_dates_failed'))).toBe(true)
+    warn.mockRestore()
+  })
+
+  it('binding が無ければ (staging) 一番星を引かず retire_dates は null', async () => {
+    stubTheearth()
+    const { run } = makeDO({ status: 200, body: '{"created":0,"updated":1,"skipped":[]}' })
+    expect(await (await run(ACCOUNT)).json()).toMatchObject({ ok: true, retire_dates: null })
   })
 })
 

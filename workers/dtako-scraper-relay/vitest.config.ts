@@ -40,6 +40,7 @@ export default defineConfig({
         'src/theearth-restraint-client.ts',
         'src/theearth-net780-client.ts',
         'src/theearth-driver-master-client.ts',
+        'src/ichiban-retire-dates.ts',
         'src/restraint-wage.ts',
         'src/restraint-viewer-auth.ts',
         'src/restraint-queue.ts',

@@ -147,6 +147,8 @@ export interface RelayWorkerEnv {
   AUTH_KYUYO?: KyuyoAuthorizer;
   /** 給与大臣 Worker (最低賃金 年間レポートの賞与・月例)。本番にだけある。 */
   ICHIBAN_KYUYO?: { fetch(request: Request): Promise<Response> };
+  /** 一番星 Worker (乗務員マスタ同期が 社員ﾏｽﾀ.退職年月日 を取る。`GET /api/leave/employees`)。本番にだけある。 */
+  ICHIBAN_DB?: { fetch(request: Request): Promise<Response> };
   /** Browser Rendering (年間レポートの HTML → PDF)。 */
   BROWSER?: Fetcher;
   /** 社員マスタ・会社対応表 (年間レポートの突合キー)。 */

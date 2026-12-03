@@ -127,6 +127,7 @@ import {
   parseDriverMasterUpsertResult,
   toUpsertItems,
 } from "./theearth-driver-master-client";
+import { attachRetireDates, fetchIchibanEmployees } from "./ichiban-retire-dates";
 import type { DriverMasterUpsertResult } from "./theearth-driver-master-client";
 import { postScrapeHistory, scrapeJobKey } from "./scrape-dispatch";
 import { buildOperationZipPayload, listZipEntryNames } from "./operation-zip";
@@ -1052,6 +1053,8 @@ export interface RelayEnv {
    * `ICHIBAN_KYUYO` と同じ相手で、ブラウザ JWT をそのまま `Authorization` で渡す。
    */
   ICHIBAN_KYUYO?: { fetch(request: Request): Promise<Response> };
+  /** 一番星 Worker。乗務員マスタ同期が社員の退職日を取る (`GET /api/leave/employees`)。本番にだけある。 */
+  ICHIBAN_DB?: { fetch(request: Request): Promise<Response> };
   /** Browser Rendering (`[browser]`)。最低賃金 年間レポートの HTML → PDF だけに使う。 */
   BROWSER?: Fetcher;
   /**
@@ -7574,12 +7577,29 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     // 退職者も送る (ユーザー指示 2026-09-02)。**何名が退職者だったかは応答に残す** —
     // 送る/送らないを変えても「静かに減らさない」方針は変えない。
     let retiredCount: number | null = null;
+    // 一番星の退職日の突き合わせ (binding が無い staging は null のまま)
+    let retireDates:
+      | { matched: number; retired: number; name_mismatch: string[] }
+      | { error: string }
+      | null = null;
     try {
       const rpc = requireAlcTenantForwarder(this.env.AUTH_WORKER_RPC);
       const rows = await this.withTheearthLoginSession(account, jobState, (jar) => fetchDriverMaster(jar));
       rowCount = rows.length;
       retiredCount = countRetired(rows);
-      const items = toUpsertItems(rows);
+      let items = toUpsertItems(rows);
+      // 一番星の退職日を載せる (binding の在る本番だけ)。**取れなくても同期は止めない** —
+      // 退職日を付けない item は alc が退職日を触らないので、前回までの値が残るだけ。
+      if (this.env.ICHIBAN_DB) {
+        try {
+          const attached = attachRetireDates(items, await fetchIchibanEmployees(this.env.ICHIBAN_DB));
+          items = attached.items;
+          retireDates = { matched: attached.matched, retired: attached.retired, name_mismatch: attached.name_mismatch };
+        } catch (err) {
+          retireDates = { error: describeUnknownError(err) };
+          console.warn(JSON.stringify({ ...base, driver_master_sync: "retire_dates_failed", error: retireDates.error }));
+        }
+      }
       itemCount = items.length;
       const chunks = chunkUpsertItems(items);
       chunkCount = chunks.length;
@@ -7623,6 +7643,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
         rows: rows.length,
         items: items.length,
         retired: retiredCount,
+        retire_dates: retireDates,
         chunks: chunks.length,
         created: result.created,
         updated: result.updated,
@@ -7659,6 +7680,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
         rows: rows.length,
         items: items.length,
         retired: retiredCount,
+        retire_dates: retireDates,
         chunks: chunks.length,
         created: result.created,
         updated: result.updated,
