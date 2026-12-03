@@ -32,6 +32,7 @@ vi.mock('#app/composables/router', async (importOriginal) => {
 })
 
 import middleware from '~/middleware/auth.global'
+import { LOGIN_RETURN_PATH_KEY } from '~/utils/login-return-path'
 import { navigateTo } from '#app/composables/router'
 
 const navigateToMock = vi.mocked(navigateTo)
@@ -42,6 +43,7 @@ describe('auth.global middleware', () => {
     mockIsLoading.value = false
     for (const k of Object.keys(mockPublicConfig)) delete mockPublicConfig[k]
     navigateToMock.mockClear()
+    window.sessionStorage.clear()
   })
 
   it('skips /login path', () => {
@@ -75,6 +77,17 @@ describe('auth.global middleware', () => {
     const result = (middleware as Function)({ path: '/dashboard' })
     expect(navigateToMock).toHaveBeenCalledWith('/login')
     expect(result).toEqual({ __navigateTo: '/login' })
+  })
+
+  it('remembers the original fullPath when redirecting to /login', () => {
+    ;(middleware as Function)({ path: '/fuel/intank', fullPath: '/fuel/intank?x=1' })
+    expect(window.sessionStorage.getItem(LOGIN_RETURN_PATH_KEY)).toBe('/fuel/intank?x=1')
+  })
+
+  it('does not touch the saved path when not redirecting', () => {
+    mockIsAuthenticated.value = true
+    ;(middleware as Function)({ path: '/fuel/intank', fullPath: '/fuel/intank' })
+    expect(window.sessionStorage.getItem(LOGIN_RETURN_PATH_KEY)).toBeNull()
   })
 
   it('allows access when authenticated', () => {
