@@ -1,0 +1,233 @@
+<script setup lang="ts">
+// 監視対象車両の営業所への帰着予定 (relay `/restraint-api/return-watch`)。
+// ETA は relay の 10 分 tick が出し直しており、この画面は登録・解除と一覧の表示だけ。
+// theearth にはログインしない (viewer 経路。litigation.vue と同じ会社の選び方)。
+import { currentAccessToken, getViewerComps } from '~/utils/api'
+import { describeCaughtError } from '~/utils/api-error'
+import { b64urlUtf8 } from '~/composables/useTheearthSession'
+import { dtakoCompDisplay, pickViewerComp, viewerCompOptions } from '~/utils/dtako-comps'
+import { filterVehicles, guessDepotKey, type ReturnWatchVehicle, type ReturnWatchView } from '~/utils/return-watch'
+
+const VIEWER_COMP_STORAGE_KEY = 'return-watch-viewer-comp'
+const RESTRAINT_VIEWER_COMP_STORAGE_KEY = 'restraint-viewer-comp'
+const viewerComp = ref('')
+const viewerComps = ref<string[] | null>(null)
+const { lastAccount } = useRestraintSession()
+
+const view = ref<ReturnWatchView | null>(null)
+const loading = ref(false)
+const pageError = ref('')
+const query = ref('')
+const depotFor = ref<Record<string, string>>({})
+const busy = ref<string | null>(null)
+
+function authHeaders(): Record<string, string> {
+  const token = currentAccessToken()
+  return {
+    'X-Theearth-Comp-Id': viewerComp.value,
+    'X-Theearth-User-B64': b64urlUtf8('viewer'),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  }
+}
+
+async function load() {
+  if (!viewerComp.value) return
+  loading.value = true
+  try {
+    view.value = await $fetch<ReturnWatchView>('/restraint-api/return-watch', { headers: authHeaders() })
+    pageError.value = ''
+  }
+  catch (e) {
+    pageError.value = describeCaughtError(e, '「再読み込み」を押してやり直してください')
+  }
+  finally {
+    loading.value = false
+  }
+}
+
+const watching = computed(() => new Set((view.value?.watches ?? []).filter(w => w.status === 'active').map(w => w.vehicle_cd)))
+const candidates = computed(() => filterVehicles(view.value?.vehicles ?? [], query.value, watching.value))
+const depotOptions = computed(() => (view.value?.depots ?? []).map(d => ({ label: d.name, value: d.key })))
+const activeWatches = computed(() => (view.value?.watches ?? []).filter(w => w.status === 'active'))
+const endedWatches = computed(() => (view.value?.watches ?? []).filter(w => w.status !== 'active'))
+
+function depotOf(v: ReturnWatchVehicle): string {
+  return depotFor.value[v.vehicleCd] ?? guessDepotKey(v.vehicleName)
+}
+
+async function register(v: ReturnWatchVehicle) {
+  const depotKey = depotOf(v)
+  if (!depotKey) {
+    pageError.value = `${v.vehicleName ?? v.vehicleCd} の帰着先の営業所を選んでください`
+    return
+  }
+  busy.value = v.vehicleCd
+  try {
+    await $fetch('/restraint-api/return-watch', {
+      method: 'POST',
+      headers: authHeaders(),
+      body: { vehicle_cd: v.vehicleCd, depot_key: depotKey },
+    })
+    await load()
+  }
+  catch (e) {
+    pageError.value = describeCaughtError(e, 'もう一度「監視する」を押してください')
+  }
+  finally {
+    busy.value = null
+  }
+}
+
+async function cancel(id: number) {
+  busy.value = `w${id}`
+  try {
+    await $fetch(`/restraint-api/return-watch?id=${id}`, { method: 'DELETE', headers: authHeaders() })
+    await load()
+  }
+  catch (e) {
+    pageError.value = describeCaughtError(e, 'もう一度「解除」を押してください')
+  }
+  finally {
+    busy.value = null
+  }
+}
+
+function changeComp(comp: string) {
+  viewerComp.value = comp
+  localStorage.setItem(VIEWER_COMP_STORAGE_KEY, comp)
+  view.value = null
+  load()
+}
+
+function fmtTime(iso: string | null): string {
+  if (!iso) return '-'
+  return new Date(iso).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+}
+
+onMounted(async () => {
+  try {
+    viewerComps.value = await getViewerComps()
+    viewerComp.value = pickViewerComp(
+      viewerComps.value,
+      localStorage.getItem(VIEWER_COMP_STORAGE_KEY),
+      localStorage.getItem(RESTRAINT_VIEWER_COMP_STORAGE_KEY),
+      lastAccount().compId,
+    )
+  }
+  catch (e) {
+    pageError.value = describeCaughtError(e, '画面を再読み込みしてください')
+  }
+  if (viewerComp.value) load()
+})
+</script>
+
+<template>
+  <div class="p-4 space-y-6 max-w-5xl">
+    <div class="flex flex-wrap items-center gap-3">
+      <h1 class="text-xl font-bold">
+        帰着予定
+      </h1>
+      <USelect
+        v-if="viewerCompOptions(viewerComps).length > 1 || !viewerComp"
+        :model-value="viewerComp"
+        :items="viewerCompOptions(viewerComps)"
+        placeholder="会社を選ぶ"
+        class="w-56"
+        @update:model-value="(v: string) => changeComp(v)"
+      />
+      <span v-else class="text-sm text-gray-500">{{ dtakoCompDisplay(viewerComp) }}</span>
+      <UButton size="sm" variant="outline" icon="i-lucide-refresh-cw" :loading="loading" :disabled="!viewerComp" @click="load">
+        再読み込み
+      </UButton>
+    </div>
+
+    <p class="text-sm text-gray-500">
+      一番星の最後の卸 (納入年月日と卸地) と車両の現在位置から、営業所までの直線距離で帰着をおおよそ推定します。
+      推定は 10 分おきに更新され、毎朝 8:00 に一覧、営業所に戻って運行終了したときに 1 通、LINE WORKS へ送ります。
+      一番星の「帰庫」の行は配車の予定日として並べて表示します。
+    </p>
+
+    <UAlert v-if="pageError" color="error" variant="subtle" :description="pageError" />
+
+    <section v-if="view" class="space-y-2">
+      <h2 class="font-semibold">
+        監視中 ({{ activeWatches.length }} 台)
+      </h2>
+      <p v-if="activeWatches.length === 0" class="text-sm text-gray-500">
+        監視中の車両はありません。下の一覧から登録してください。
+      </p>
+      <ul class="divide-y rounded border dark:border-gray-700">
+        <li v-for="w in activeWatches" :key="w.id" class="flex items-start justify-between gap-3 p-2 text-sm">
+          <div>
+            <div>{{ w.line }}</div>
+            <div class="text-xs text-gray-500">
+              更新 {{ fmtTime(w.eta_updated_at) }}{{ w.eta_updated_at ? '' : ' (次の 10 分更新で出ます)' }}
+            </div>
+          </div>
+          <UButton size="xs" color="neutral" variant="outline" :loading="busy === `w${w.id}`" @click="cancel(w.id)">
+            解除
+          </UButton>
+        </li>
+      </ul>
+      <details v-if="endedWatches.length > 0" class="text-sm">
+        <summary class="cursor-pointer text-gray-500">
+          直近 3 日に終わったもの ({{ endedWatches.length }})
+        </summary>
+        <ul class="mt-1 space-y-1">
+          <li v-for="w in endedWatches" :key="w.id">
+            {{ w.status === 'ended' ? '帰着' : '解除' }} {{ fmtTime(w.ended_at) }} — {{ w.vehicle_name ?? w.vehicle_cd }} {{ w.driver_name ?? '' }}
+          </li>
+        </ul>
+      </details>
+    </section>
+
+    <section v-if="view" class="space-y-2">
+      <h2 class="font-semibold">
+        車両を登録する
+      </h2>
+      <p class="text-xs text-gray-500">
+        車両と乗務員は theearth の車輌動態 (10 分おき、最新 {{ fmtTime(view.vehicles_updated_at) }}) から。帰着先はナンバーから初期値を入れていますが、ナンバーは登録地なので実際の帰着先に直してください。
+      </p>
+      <UInput v-model="query" placeholder="乗務員CD・氏名・ナンバーで絞る" icon="i-lucide-search" class="w-72" />
+      <p v-if="view.vehicles.length === 0" class="text-sm text-gray-500">
+        車輌動態の写しがまだありません (次の 10 分更新で出ます)。
+      </p>
+      <table v-else class="w-full text-sm">
+        <thead class="text-left text-gray-500">
+          <tr>
+            <th class="py-1">
+              乗務員
+            </th>
+            <th>車両</th>
+            <th>状態</th>
+            <th>帰着先</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="v in candidates" :key="v.vehicleCd" class="border-t dark:border-gray-700">
+            <td class="py-1">
+              ({{ v.driverCode }}) {{ v.driverName }}
+            </td>
+            <td>{{ v.vehicleName ?? v.vehicleCd }}</td>
+            <td>{{ v.allState ?? '-' }} <span class="text-xs text-gray-500">{{ v.address ?? '' }}</span></td>
+            <td>
+              <USelect
+                :model-value="depotOf(v)"
+                :items="depotOptions"
+                placeholder="選ぶ"
+                class="w-40"
+                @update:model-value="(k: string) => (depotFor[v.vehicleCd] = k)"
+              />
+            </td>
+            <td>
+              <UButton size="xs" :loading="busy === v.vehicleCd" :disabled="busy !== null" @click="register(v)">
+                監視する
+              </UButton>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+</template>
