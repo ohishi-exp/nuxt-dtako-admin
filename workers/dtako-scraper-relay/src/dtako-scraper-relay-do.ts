@@ -5766,6 +5766,11 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       return this.handleWageMasterCsvImport(record!, request);
     }
     // ---- 監視対象車両の帰着予定 (D1)。comp は viewer 認可で決まった record.compId だけ ----
+    // 毎朝 8:00 の一覧と同じ 1 通を今すぐ送る (宛先の確認・臨時の共有用)。宛先は RETURN_ETA_TARGET 固定で、
+    // 画面から宛先は選べない。comp は viewer 認可の record.compId だけ。
+    if (url.pathname === "/restraint-api/return-watch/notify" && request.method === "POST") {
+      return this.sendReturnEtaDaily(record!.compId, "manual");
+    }
     if (url.pathname === "/restraint-api/return-watch") {
       if (!this.env.DTAKO_DB) return dvrJsonError(503, "DTAKO_DB が未設定です");
       const out = await handleReturnWatchRoute(
@@ -7932,6 +7937,11 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
     const compId = typeof body.comp_id === "string" ? body.comp_id.trim() : "";
     if (!compId) return dvrJsonError(400, "comp_id は必須です");
+    return this.sendReturnEtaDaily(compId, "cron");
+  }
+
+  /** 監視中の一覧を 1 通送る。毎朝の cron と画面の「今すぐ送る」の共通部分。監視中が 0 台なら送らない。 */
+  private async sendReturnEtaDaily(compId: string, origin: "cron" | "manual"): Promise<Response> {
     if (!this.env.DTAKO_DB) return dvrJsonError(503, "DTAKO_DB が未設定です");
     const now = new Date();
     const watches = await listActiveWatches(this.env.DTAKO_DB as unknown as ReturnWatchDb, compId);
@@ -7942,10 +7952,10 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       await this.sendReturnEtaText(buildDailyMessage(watches, now));
     } catch (err) {
       const error = describeUnknownError(err);
-      console.error(JSON.stringify({ return_eta_daily: "not_sent", comp_id: compId, error }));
+      console.error(JSON.stringify({ return_eta_daily: "not_sent", origin, comp_id: compId, error }));
       return Response.json({ ok: false, comp_id: compId, error }, { status: 502 });
     }
-    console.log(JSON.stringify({ return_eta_daily: "sent", comp_id: compId, watches: watches.length }));
+    console.log(JSON.stringify({ return_eta_daily: "sent", origin, comp_id: compId, watches: watches.length }));
     return Response.json({ ok: true, comp_id: compId, sent: true, watches: watches.length });
   }
 

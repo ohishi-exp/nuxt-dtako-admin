@@ -92,6 +92,25 @@ async function cancel(id: number) {
   }
 }
 
+const notifyResult = ref('')
+
+/** 毎朝 8:00 と同じ一覧を今すぐ LINE WORKS へ 1 通送る (宛先は relay の設定で固定)。 */
+async function notifyNow() {
+  busy.value = 'notify'
+  notifyResult.value = ''
+  try {
+    const res = await $fetch<{ sent: boolean, watches: number }>('/restraint-api/return-watch/notify', { method: 'POST', headers: authHeaders() })
+    notifyResult.value = res.sent ? `${res.watches} 台の一覧を送りました` : '監視中の車両が無いので送っていません'
+    pageError.value = ''
+  }
+  catch (e) {
+    pageError.value = describeCaughtError(e, 'もう一度「今すぐ送る」を押してください')
+  }
+  finally {
+    busy.value = null
+  }
+}
+
 function changeComp(comp: string) {
   viewerComp.value = comp
   localStorage.setItem(VIEWER_COMP_STORAGE_KEY, comp)
@@ -150,9 +169,15 @@ onMounted(async () => {
     <UAlert v-if="pageError" color="error" variant="subtle" :description="pageError" />
 
     <section v-if="view" class="space-y-2">
-      <h2 class="font-semibold">
-        監視中 ({{ activeWatches.length }} 台)
-      </h2>
+      <div class="flex flex-wrap items-center gap-3">
+        <h2 class="font-semibold">
+          監視中 ({{ activeWatches.length }} 台)
+        </h2>
+        <UButton size="xs" variant="outline" icon="i-lucide-send" :loading="busy === 'notify'" :disabled="busy !== null || activeWatches.length === 0" @click="notifyNow">
+          今すぐ LINE WORKS に送る
+        </UButton>
+        <span v-if="notifyResult" class="text-sm text-green-600">{{ notifyResult }}</span>
+      </div>
       <p v-if="activeWatches.length === 0" class="text-sm text-gray-500">
         監視中の車両はありません。下の一覧から登録してください。
       </p>
