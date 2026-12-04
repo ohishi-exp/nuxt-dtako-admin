@@ -120,11 +120,22 @@ function snapshotPoint(v: VehicleSnapshot): LatLng | null {
   return isValidLatLng(point) ? point : null;
 }
 
-/** 営業所の近くで運行を終えたか。 */
-export function hasArrived(v: VehicleSnapshot, depot: ReturnDepot): boolean {
+/** 営業所からの直線距離 (km)。位置が無ければ null。 */
+function kmFromDepot(v: VehicleSnapshot, depot: ReturnDepot): number | null {
   const point = snapshotPoint(v);
-  if (point === null || v.allState === null || !ARRIVED_STATES.has(v.allState.trim())) return false;
-  const km = haversineKm(point, depot.point);
+  return point === null ? null : haversineKm(point, depot.point);
+}
+
+/** 営業所の半径の外にいるか (= 出発している)。位置が無ければ false。 */
+export function isAwayFromDepot(v: VehicleSnapshot, depot: ReturnDepot): boolean {
+  const km = kmFromDepot(v, depot);
+  return km !== null && km > DEPOT_ARRIVAL_RADIUS_KM;
+}
+
+/** 営業所の近くで運行を終えたか。**一度営業所を離れたあと** (`departed_at` あり) の呼び手だけが使う。 */
+export function hasArrived(v: VehicleSnapshot, depot: ReturnDepot): boolean {
+  if (v.allState === null || !ARRIVED_STATES.has(v.allState.trim())) return false;
+  const km = kmFromDepot(v, depot);
   return km !== null && km <= DEPOT_ARRIVAL_RADIUS_KM;
 }
 
@@ -193,11 +204,13 @@ export interface ReturnWatchRow {
   eta_date: string | null;
   prev_eta_date: string | null;
   eta_updated_at: string | null;
+  /** 営業所の外で初めて見えた時刻。これが入るまでは帰着とみなさない (登録時に営業所にいた車両を即終わらせない)。 */
+  departed_at: string | null;
 }
 
 const WATCH_COLUMNS =
   "id, comp_id, vehicle_cd, vehicle_name, driver_code, driver_name, depot_key, status, created_at, " +
-  "ended_at, eta_json, eta_date, prev_eta_date, eta_updated_at";
+  "ended_at, eta_json, eta_date, prev_eta_date, eta_updated_at, departed_at";
 
 export async function listActiveWatches(db: ReturnWatchDb, compId: string): Promise<ReturnWatchRow[]> {
   const res = await db
@@ -283,6 +296,13 @@ async function saveEta(db: ReturnWatchDb, row: ReturnWatchRow, eta: ReturnEta, n
         "WHERE id = ? AND status = 'active'",
     )
     .bind(JSON.stringify(eta), eta.etaDate, changed ? row.eta_date : row.prev_eta_date, now.toISOString(), row.id)
+    .run();
+}
+
+async function markDeparted(db: ReturnWatchDb, id: number, now: Date): Promise<void> {
+  await db
+    .prepare("UPDATE return_watches SET departed_at = ? WHERE id = ? AND departed_at IS NULL")
+    .bind(now.toISOString(), id)
     .run();
 }
 
@@ -412,6 +432,8 @@ async function refreshOne(
   }
   if (vehicle === null) {
     result.missing += 1;
+  } else if (row.departed_at === null) {
+    if (isAwayFromDepot(vehicle, depot)) await markDeparted(deps.db, row.id, now);
   } else if (hasArrived(vehicle, depot)) {
     await endWatch(deps.db, row.id, "ended", now);
     result.arrived += 1;
