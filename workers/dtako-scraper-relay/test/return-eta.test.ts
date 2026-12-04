@@ -3,8 +3,13 @@ import {
   DEFAULT_RETURN_ETA_PARAMS,
   estimateReturnEta,
   findLastDelivery,
+  findCargoOnBoard,
   findPlannedReturnDate,
+  findStockRestDates,
+  forecastStopover,
+  isWeekend,
   jstDate,
+  selectOwnRows,
   travelMs,
   type IchibanTripRow,
 } from "../src/return-eta";
@@ -30,6 +35,8 @@ function row(over: Partial<IchibanTripRow>): IchibanTripRow {
     dest_area_name: "",
     item_name: "",
     request_kind: "0",
+    driver_code: "9001",
+    vehicle_branch: "00",
     ...over,
   };
 }
@@ -170,6 +177,8 @@ describe("estimateReturnEta", () => {
       lastDelivery: null,
       plannedReturnDate: "2026-12-05",
       mismatchDays: null,
+      stopover: null,
+      stockRestDates: [],
     });
   });
 
@@ -180,5 +189,121 @@ describe("estimateReturnEta", () => {
     expect(r.mismatchDays).toBeGreaterThan(0);
     const back = new Date(`${r.etaDate}T00:00:00Z`).getTime() - new Date("2026-12-04T00:00:00Z").getTime();
     expect(r.mismatchDays).toBe(back / 86_400_000);
+  });
+});
+
+describe("selectOwnRows", () => {
+  it("監視中の乗務員の最新の行の枝番に絞る (同じ車輌C の別の車を混ぜない)", () => {
+    const rows = [
+      row({ driver_code: "9001", vehicle_branch: "01", sale_date: "2026-11-01" }),
+      row({ driver_code: "9001", vehicle_branch: "00", sale_date: "2026-12-01" }),
+      row({ driver_code: "9001", vehicle_branch: "01", sale_date: "2026-11-15" }),
+      row({ driver_code: "", vehicle_branch: "00", customer_code: "000002" }),
+      row({ driver_code: "9002", vehicle_branch: "01" }),
+    ];
+    expect(selectOwnRows(rows, "9001").map((r) => r.sale_date)).toEqual(["2026-12-01", "2026-12-04"]);
+  });
+  it("乗務員の行が無い・乗務員CD が無いなら絞らない", () => {
+    const rows = [row({ driver_code: "9002", vehicle_branch: "01" }), row({ vehicle_branch: "00" })];
+    expect(selectOwnRows(rows, "9999")).toHaveLength(2);
+    expect(selectOwnRows(rows, null)).toHaveLength(2);
+  });
+});
+
+describe("findCargoOnBoard / findStockRestDates / isWeekend", () => {
+  it("積日が今日以前で卸し終えていない運送行のうち、最も早く卸すもの", () => {
+    const rows = [
+      row({ sale_date: "2026-12-03", delivery_date: "2026-12-08", dest_area_name: AREA_B }),
+      row({ sale_date: "2026-12-04", delivery_date: "2026-12-07", dest_area_name: AREA_A }),
+      // 次の運行 (積日が先)・運行記録簿用・請求のみ・納入日なし・卸し終えた行は数えない
+      row({ sale_date: "2026-12-05", delivery_date: "2026-12-06" }),
+      row({ customer_code: "000002", sale_date: "2026-12-04", delivery_date: "2026-12-05" }),
+      row({ request_kind: "1", delivery_date: "2026-12-05" }),
+      row({ delivery_date: null }),
+      row({ sale_date: "2026-12-01", delivery_date: "2026-12-03" }),
+    ];
+    expect(findCargoOnBoard(rows, NOW)?.dest_area_name).toBe(AREA_A);
+  });
+  it("今日卸す荷は、卸し終える時刻 (既定 12 時) を過ぎたら積んでいない", () => {
+    const rows = [row({ delivery_date: "2026-12-04" })];
+    expect(findCargoOnBoard(rows, NOW)).not.toBeNull();
+    expect(findCargoOnBoard(rows, new Date("2026-12-04T03:00:00Z"))).toBeNull();
+  });
+  it("積置休みは今日以降の日付だけ、重複なしの昇順", () => {
+    const rows = [
+      row({ customer_code: "000002", item_name: " 積置休み ", sale_date: "2026-12-06" }),
+      row({ customer_code: "000002", item_name: "積置休み", sale_date: "2026-12-05" }),
+      row({ customer_code: "000002", item_name: "積置休み", sale_date: "2026-12-05" }),
+      row({ customer_code: "000002", item_name: "積置休み", sale_date: "2026-12-03" }),
+      row({ customer_code: "000002", item_name: "帰庫", sale_date: "2026-12-07" }),
+      row({ item_name: "積置休み", sale_date: "2026-12-07" }),
+    ];
+    expect(findStockRestDates(rows, "2026-12-04")).toEqual(["2026-12-05", "2026-12-06"]);
+  });
+  it("土日だけが週末", () => {
+    expect(["2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"].map(isWeekend)).toEqual([false, true, true, false]);
+  });
+});
+
+describe("forecastStopover (営業所に途中で寄る見込み)", () => {
+  // 西 → 営業所 → 東 にほぼ一直線に並べる (架空)
+  const DEPOT_MID: LatLng = { lat: 34.5, lng: 135.5 };
+  const WEST: LatLng = { lat: 34.0, lng: 132.0 };
+  const EAST: LatLng = { lat: 35.5, lng: 140.0 };
+  const BEHIND: LatLng = { lat: 33.0, lng: 129.0 };
+  const base = {
+    now: NOW, // 12/4 (金) 10:00
+    depot: DEPOT_MID,
+    position: WEST,
+    nextPoint: EAST,
+    stockRestDates: [] as string[],
+    params: DEFAULT_RETURN_ETA_PARAMS,
+  };
+  const cargo = (delivery: string) => row({ delivery_date: delivery, dest_area_name: AREA_A });
+
+  it("道筋に営業所があり、着いてから納入までに土日があれば weekend", () => {
+    const f = forecastStopover({ ...base, next: cargo("2026-12-07") });
+    const toDepot = haversineKm(WEST, DEPOT_MID) as number;
+    expect(f).toEqual({
+      depotEta: new Date(NOW.getTime() + travelMs(toDepot, DEFAULT_RETURN_ETA_PARAMS)).toISOString(),
+      reason: "weekend",
+      nextDelivery: { date: "2026-12-07", area: AREA_A },
+    });
+  });
+  it("平日でも 1 日以上余るなら slack", () => {
+    const mon = new Date("2026-12-07T01:00:00Z");
+    expect(forecastStopover({ ...base, now: mon, next: cargo("2026-12-11") })?.reason).toBe("slack");
+  });
+  it("平日で余りが無ければ寄らない。ただし間に積置休みがあれば stock_rest", () => {
+    const mon = new Date("2026-12-07T01:00:00Z");
+    expect(forecastStopover({ ...base, now: mon, next: cargo("2026-12-08") })).toBeNull();
+    expect(
+      forecastStopover({ ...base, now: mon, next: cargo("2026-12-08"), stockRestDates: ["2026-12-07"] })?.reason,
+    ).toBe("stock_rest");
+  });
+  it("営業所が道筋から外れる・荷が無い・位置や卸地の座標が無ければ null", () => {
+    expect(forecastStopover({ ...base, nextPoint: BEHIND, next: cargo("2026-12-07") })).toBeNull();
+    expect(forecastStopover({ ...base, next: null })).toBeNull();
+    expect(forecastStopover({ ...base, position: null, next: cargo("2026-12-07") })).toBeNull();
+    expect(forecastStopover({ ...base, nextPoint: null, next: cargo("2026-12-07") })).toBeNull();
+  });
+});
+
+describe("estimateReturnEta の途中で寄る見込み", () => {
+  const DEPOT_MID: LatLng = { lat: 34.5, lng: 135.5 };
+  const rows = [
+    row({ sale_date: "2026-12-04", delivery_date: "2026-12-07", dest_area_name: AREA_A }),
+    row({ customer_code: "000002", item_name: "積置休み", sale_date: "2026-12-05" }),
+  ];
+  const points = new Map<string, LatLng | null>([[AREA_A, { lat: 35.5, lng: 140.0 }]]);
+  it("積んだ荷の手前に営業所があれば stopover を出し、積置休みも並べる", () => {
+    const r = estimateReturnEta({ now: NOW, depot: DEPOT_MID, position: { lat: 34.0, lng: 132.0 }, rows, areaPoints: points });
+    expect(r.stopover?.reason).toBe("weekend");
+    expect(r.stockRestDates).toEqual(["2026-12-05"]);
+    expect(r.basis).toBe("last_delivery");
+  });
+  it("いま営業所に寄っている間は出さない", () => {
+    const r = estimateReturnEta({ now: NOW, depot: DEPOT_MID, stoppedAtDepot: true, position: DEPOT_MID, rows, areaPoints: points });
+    expect(r.stopover).toBeNull();
   });
 });

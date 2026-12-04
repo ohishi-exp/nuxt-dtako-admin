@@ -55,7 +55,7 @@ function snap(over: Partial<VehicleSnapshot>): VehicleSnapshot {
 
 let db: SqliteD1;
 beforeEach(async () => {
-  db = await openSqliteD1(["0023_create_return_watch.sql", "0024_return_watch_departed_at.sql"]);
+  db = await openSqliteD1(["0023_create_return_watch.sql", "0024_return_watch_departed_at.sql", "0025_return_watch_stopover_at.sql"]);
 });
 
 function seedWatch(over: Partial<ReturnWatchRow> = {}): number {
@@ -74,11 +74,12 @@ function seedWatch(over: Partial<ReturnWatchRow> = {}): number {
     prev_eta_date: null,
     eta_updated_at: null,
     departed_at: null,
+    stopover_at: null,
     ...over,
   };
   db.exec(
-    "INSERT INTO return_watches (comp_id, vehicle_cd, vehicle_name, driver_code, driver_name, depot_key, status, created_at, ended_at, eta_json, eta_date, prev_eta_date, departed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    r.comp_id, r.vehicle_cd, r.vehicle_name, r.driver_code, r.driver_name, r.depot_key, r.status, r.created_at, r.ended_at, r.eta_json, r.eta_date, r.prev_eta_date, r.departed_at,
+    "INSERT INTO return_watches (comp_id, vehicle_cd, vehicle_name, driver_code, driver_name, depot_key, status, created_at, ended_at, eta_json, eta_date, prev_eta_date, departed_at, stopover_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    r.comp_id, r.vehicle_cd, r.vehicle_name, r.driver_code, r.driver_name, r.depot_key, r.status, r.created_at, r.ended_at, r.eta_json, r.eta_date, r.prev_eta_date, r.departed_at, r.stopover_at,
   );
   return Number(db.rows("SELECT MAX(id) AS id FROM return_watches")[0].id);
 }
@@ -87,7 +88,7 @@ function watchRow(over: Partial<ReturnWatchRow> = {}): ReturnWatchRow {
   return {
     id: 1, comp_id: COMP, vehicle_cd: "3001", vehicle_name: "架空100か3001", driver_code: "9001", driver_name: "架空　太郎",
     depot_key: "kitakyushu", status: "active", created_at: "", ended_at: null, eta_json: null, eta_date: null,
-    prev_eta_date: null, eta_updated_at: null, departed_at: null, ...over,
+    prev_eta_date: null, eta_updated_at: null, departed_at: null, stopover_at: null, ...over,
   };
 }
 
@@ -147,9 +148,9 @@ describe("一番星", () => {
         { sale_date: 1 },
       ],
     });
-    expect(rows[0]).toEqual({ sale_date: "2026-12-04", delivery_date: "2026-12-05", customer_code: "1", dest_area_name: "架空県甲市", item_name: "x", request_kind: "0" });
+    expect(rows[0]).toEqual({ sale_date: "2026-12-04", delivery_date: "2026-12-05", customer_code: "1", dest_area_name: "架空県甲市", item_name: "x", request_kind: "0", driver_code: "", vehicle_branch: "" });
     expect(rows[1].delivery_date).toBeNull();
-    expect(rows[2]).toEqual({ sale_date: "", delivery_date: null, customer_code: "", dest_area_name: "", item_name: "", request_kind: "" });
+    expect(rows[2]).toEqual({ sale_date: "", delivery_date: null, customer_code: "", dest_area_name: "", item_name: "", request_kind: "", driver_code: "", vehicle_branch: "" });
   });
   it("data が配列でなければ投げる", () => {
     expect(() => parseIchibanTrips({})).toThrow("data が配列でない");
@@ -190,6 +191,27 @@ describe("文面", () => {
     expect(describeWatchLine(watchRow({ eta_json: eta({ eta: null }) }))).toContain("推定できません");
     expect(describeWatchLine(watchRow({ depot_key: "x", driver_name: null, vehicle_name: null }))).toMatch(/^x ← 3001:/);
   });
+  it("途中で寄っている・寄る見込み・積置休み", () => {
+    expect(describeWatchLine(watchRow({ eta_json: eta({}), stopover_at: "2026-12-04T21:00:00.000Z" }))).toContain(
+      "[北九州営業所に途中で寄っています 12/5 06:00〜]",
+    );
+    const forecast = (reason: string) =>
+      describeWatchLine(
+        watchRow({
+          eta_json: eta({
+            stopover: { depotEta: "2026-12-04T09:00:00.000Z", reason, nextDelivery: { date: "2026-12-07", area: "架空県甲市" } },
+            stockRestDates: ["2026-12-05", "2026-12-06"],
+          }),
+        }),
+      );
+    expect(forecast("weekend")).toContain("[途中 12/4 18:00 頃 北九州営業所に寄る見込み (土日、12/7 架空県甲市 卸しの前)] [積置休み 12/5,12/6]");
+    expect(forecast("slack")).toContain("(日程に余裕、");
+    expect(forecast("stock_rest")).toContain("(積置休み、");
+    expect(describeWatchLine(watchRow({ depot_key: "x", eta_json: eta({ stopover: { depotEta: "2026-12-04T09:00:00.000Z", reason: "weekend", nextDelivery: { date: "2026-12-07", area: "a" } } }) }))).toContain("x に寄る見込み".replace(" ", ""));
+    expect(describeWatchLine(watchRow({ depot_key: "x", eta_json: eta({}), stopover_at: "2026-12-04T21:00:00.000Z" }))).toContain("[xに途中で寄っています");
+    expect(describeWatchLine(watchRow({ eta_json: eta({ stockRestDates: [] }) }))).not.toContain("積置休み");
+  });
+
   it("日次の一覧と帰着", () => {
     expect(buildDailyMessage([], NOW)).toBe("【帰着予定】12/4 朝 (0 台)\n監視中の車両はありません");
     expect(buildDailyMessage([watchRow({ eta_json: eta({}) })], NOW).split("\n")).toHaveLength(2);
@@ -232,7 +254,7 @@ describe("refreshReturnWatches", () => {
   it("監視対象が無くても車両の写しは置く", async () => {
     const { d } = deps();
     const r = await refreshReturnWatches(d, COMP, [point({})], NOW);
-    expect(r).toEqual({ watched: 0, updated: 0, arrived: 0, missing: 0, errors: [] });
+    expect(r).toEqual({ watched: 0, updated: 0, arrived: 0, stopovers: 0, missing: 0, errors: [] });
     expect((await loadVehicleSnapshot(db, COMP)).vehicles.map((v) => v.driverCode)).toEqual(["9001"]);
   });
 
@@ -278,14 +300,19 @@ describe("refreshReturnWatches", () => {
     // 営業所の外で見えたら出発
     await refreshReturnWatches(d, COMP, [point({})], NOW);
     expect(db.rows("SELECT departed_at FROM return_watches WHERE id = ?", id)[0].departed_at).toBe(NOW.toISOString());
-    // 戻って運行外 → 帰着
+    // 戻って運行外 → 荷 (12/5 卸し) を積んだままなので途中で寄った
     await refreshReturnWatches(d, COMP, [at], NOW);
     expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatch(/^【途中で寄った】/);
+  });
+
+  const delivered = async () => ({
+    data: [{ sale_date: "2026-12-02", delivery_date: "2026-12-03", customer_code: "100001", dest_area_name: "架空県乙市", item_name: "", request_kind: "0" }],
   });
 
   it("営業所で運行終了したら ended にして 1 通送る", async () => {
     seedWatch({ departed_at: "2026-12-03T00:00:00.000Z" });
-    const { d, sent } = deps();
+    const { d, sent } = deps({ fetchIchiban: delivered });
     const at = point({ latitude: KITA.point.lat, longitude: KITA.point.lng, allState: "運行終了" });
     const r = await refreshReturnWatches(d, COMP, [at], NOW);
     expect(r).toMatchObject({ arrived: 1, updated: 0 });
@@ -295,7 +322,7 @@ describe("refreshReturnWatches", () => {
 
   it("帰着の通知が失敗しても ended にし、失敗を返す", async () => {
     seedWatch({ departed_at: "2026-12-03T00:00:00.000Z" });
-    const { d } = deps({ notify: async () => { throw new Error("宛先未設定"); } });
+    const { d } = deps({ fetchIchiban: delivered, notify: async () => { throw new Error("宛先未設定"); } });
     const at = point({ latitude: KITA.point.lat, longitude: KITA.point.lng, allState: "運行外" });
     const r = await refreshReturnWatches(d, COMP, [at], NOW);
     expect(r.errors).toEqual(["#1 帰着の通知: 宛先未設定"]);
@@ -311,6 +338,75 @@ describe("refreshReturnWatches", () => {
     expect(r.missing).toBe(2);
     expect(r.updated).toBe(2);
     expect(r.errors).toEqual(["#1 一番星: down", "#2: 営業所 nowhere が RETURN_DEPOTS にありません"]);
+  });
+
+
+  describe("荷を積んだまま営業所に寄る", () => {
+    const at = point({ latitude: KITA.point.lat, longitude: KITA.point.lng, allState: "運行外" });
+    // 12/4 (金) 積み → 12/7 (月) 卸し。別の車 (枝番 01) の行も混ぜる
+    const onBoard = async () => ({
+      data: [
+        { sale_date: "2026-12-04", delivery_date: "2026-12-07", customer_code: "100001", dest_area_name: "架空県甲市", item_name: "", request_kind: "0", driver_code: "9001", vehicle_branch: "00" },
+        { sale_date: "2026-12-04", delivery_date: "2026-12-09", customer_code: "100001", dest_area_name: "架空県乙市", item_name: "", request_kind: "0", driver_code: "9002", vehicle_branch: "01" },
+      ],
+    });
+
+    it("途中で寄ったと 1 回だけ送り、監視を続ける。離れたら消え、荷を卸した後の帰着で終わる", async () => {
+      const id = seedWatch({ departed_at: "2026-12-03T00:00:00.000Z" });
+      const { d, sent, geocoded } = deps({ fetchIchiban: onBoard });
+      const r = await refreshReturnWatches(d, COMP, [at], NOW);
+      expect(r).toMatchObject({ arrived: 0, stopovers: 1, updated: 1, errors: [] });
+      expect(sent).toEqual([
+        "【途中で寄った】架空100か3001 架空　太郎 が北九州営業所に寄りました (運行外, 12/4 10:00 確認)。" +
+          "土日をはさんで 12/7 架空県甲市 卸しの荷が残っているので監視を続けます",
+      ]);
+      // 別の車 (枝番 01) の卸地は見ない
+      expect(geocoded).toEqual(["架空県甲市"]);
+      const row = db.rows("SELECT status, stopover_at, eta_json FROM return_watches WHERE id = ?", id)[0];
+      expect(row.status).toBe("active");
+      expect(row.stopover_at).toBe(NOW.toISOString());
+      expect(JSON.parse(String(row.eta_json)).stopover).toBeNull();
+
+      // 停まっている間は送らない
+      await refreshReturnWatches(d, COMP, [at], NOW);
+      expect(sent).toHaveLength(1);
+
+      // 離れたら stopover_at を消す
+      await refreshReturnWatches(d, COMP, [point({})], NOW);
+      expect(db.rows("SELECT stopover_at FROM return_watches WHERE id = ?", id)[0].stopover_at).toBeNull();
+
+      // 卸した後 (12/7 12 時過ぎ) に戻れば帰着
+      const after = new Date("2026-12-07T04:00:00Z");
+      const r2 = await refreshReturnWatches(d, COMP, [at], after);
+      expect(r2.arrived).toBe(1);
+      expect(sent[1]).toMatch(/^【帰着】/);
+    });
+
+    it("平日に寄った通知は土日と書かない。卸地が空でも送る。通知の失敗は返す", async () => {
+      seedWatch({ departed_at: "2026-12-03T00:00:00.000Z" });
+      const { d, sent } = deps({
+        fetchIchiban: async () => ({
+          data: [{ sale_date: "2026-12-04", delivery_date: "2026-12-04", customer_code: "100001", dest_area_name: "", item_name: "", request_kind: "0" }],
+        }),
+      });
+      await refreshReturnWatches(d, COMP, [at], NOW);
+      expect(sent[0]).toContain("。12/4 卸地不明 卸しの荷が");
+
+      seedWatch({ vehicle_cd: "3002", departed_at: "2026-12-03T00:00:00.000Z" });
+      const failing = deps({ fetchIchiban: onBoard, notify: async () => { throw new Error("x"); } });
+      const r = await refreshReturnWatches(failing.d, COMP, [at, point({ vehicleCd: "3002", latitude: KITA.point.lat, longitude: KITA.point.lng, allState: "運行外" })], NOW);
+      expect(r.errors).toEqual(["#2 途中で寄った通知: x"]);
+      expect(db.count("return_watches", "stopover_at IS NOT NULL")).toBe(2);
+    });
+
+    it("一番星が引けない回は荷が分からないので終わらせない", async () => {
+      seedWatch({ departed_at: "2026-12-03T00:00:00.000Z" });
+      const { d, sent } = deps({ fetchIchiban: async () => { throw new Error("down"); } });
+      const r = await refreshReturnWatches(d, COMP, [at], NOW);
+      expect(r).toMatchObject({ arrived: 0, stopovers: 0, errors: ["#1 一番星: down"] });
+      expect(sent).toEqual([]);
+      expect(db.count("return_watches", "status = 'active'")).toBe(1);
+    });
   });
 
   it("D1 が落ちても投げずに返す", async () => {

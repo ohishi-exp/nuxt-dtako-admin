@@ -22,6 +22,21 @@
  * どちらも引けなければ `unknown` (ETA は null)。**欠測を 0 km に倒さない**
  * (`depot-distance.ts` と同じ規約) — 0 km は「もう着いている」という実在しうる値に化ける。
  *
+ * ## 荷を積んだまま営業所に寄る (2026-12-05 追加)
+ *
+ * 長距離では、積んだ荷を納める前に帰着先の営業所に寄って土日を過ごすことがある
+ * (例: 金曜に積み、大阪に寄って、月曜に関東で卸す)。最後の卸から戻る推定だけだと、その
+ * 寄り道を帰着と取り違える。
+ *
+ * - **積んでいる荷** = 積日 (`sale_date`) が今日以前で、まだ卸し終えていない運送行
+ *   (`findCargoOnBoard`)。積日が先の行は次の運行なので数えない
+ * - **寄る見込み** (`forecastStopover`) = 営業所が「今の位置 → 次の納入先」の道筋にあり
+ *   (寄り道が `stopoverMaxDetourKm` か直行の `stopoverMaxDetourRatio` 以内)、かつ
+ *   営業所に着く日から納入日の前日までに**土日がある** / 1 日以上**余る** /
+ *   **「積置休み」の行がある** (補助。後から入力されることが多い) のどれか
+ * - 一番星には同じ車輌C の別の車 (枝番違い) が混ざるので、監視中の乗務員の行の枝番に
+ *   絞ってから使う (`selectOwnRows`)
+ *
  * ## 走行時間の簡易則
  *
  * `距離 × 迂回係数 ÷ 平均速度` に、連続運転 4 時間ごとの休憩 30 分と、
@@ -33,7 +48,7 @@ import type { LatLng } from "./depot-distance";
 
 /** 一番星 `/api/sales/vehicle-daily` の 1 行のうち、推定に使う列だけ。 */
 export interface IchibanTripRow {
-  /** 売上年月日 (`yyyy-mm-dd`)。帰庫行の日付はここ。 */
+  /** 売上年月日 (`yyyy-mm-dd`)。運送行では積日。帰庫行・積置休み行の日付もここ。 */
   sale_date: string;
   /** 納入年月日 (`yyyy-mm-dd`)。NULL は null。 */
   delivery_date: string | null;
@@ -43,6 +58,10 @@ export interface IchibanTripRow {
   item_name: string;
   /** 請求K。`"1"` は請求のみで走っていない行。 */
   request_kind: string;
+  /** 乗務員CD。 */
+  driver_code: string;
+  /** 車輌C の枝番。**同じ車輌C の別の車** (`"00"` と `"01"`) が一番星には混ざる。 */
+  vehicle_branch: string;
 }
 
 export interface ReturnEtaParams {
@@ -56,6 +75,10 @@ export interface ReturnEtaParams {
   dailyDriveHours: number;
   /** 休息 (時間)。 */
   restHours: number;
+  /** 営業所に寄るとみなす寄り道 (km) の下限側の目安。 */
+  stopoverMaxDetourKm: number;
+  /** 営業所に寄るとみなす寄り道の、直行距離に対する割合。km と比べて大きい方を使う。 */
+  stopoverMaxDetourRatio: number;
 }
 
 export const DEFAULT_RETURN_ETA_PARAMS: ReturnEtaParams = {
@@ -64,12 +87,16 @@ export const DEFAULT_RETURN_ETA_PARAMS: ReturnEtaParams = {
   departAfterDeliveryHour: 12,
   dailyDriveHours: 9,
   restHours: 8,
+  stopoverMaxDetourKm: 30,
+  stopoverMaxDetourRatio: 0.1,
 };
 
 /** 運行記録簿用の得意先 (休み・定時・帰庫などの金額 0 の行)。運送行ではない。 */
 export const RECORD_BOOK_CUSTOMER = "000002";
 /** 帰庫行の品名。 */
 export const RETURN_ITEM_NAME = "帰庫";
+/** 積んだまま休む日の品名 (運行記録簿用)。配車担当が**後から**入れることが多いので補助にとどめる。 */
+export const STOCK_REST_ITEM_NAME = "積置休み";
 /** 請求のみ (走っていない) の請求K。 */
 const BILLING_ONLY_REQUEST_KIND = "1";
 
@@ -82,6 +109,8 @@ export type ReturnEtaBasis = "last_delivery" | "current_position" | "unknown";
 export interface ReturnEtaInput {
   now: Date;
   depot: LatLng;
+  /** いま営業所に途中で寄っている (帰着ではない) か。寄っている間は「寄る見込み」を出さない。 */
+  stoppedAtDepot?: boolean;
   /** 車輌動態の現在位置。GPS 未捕捉は null。 */
   position: LatLng | null;
   /** 当該車両の今日以前を含む一番星の行 (順不同)。 */
@@ -105,6 +134,26 @@ export interface ReturnEta {
   plannedReturnDate: string | null;
   /** `etaDate - plannedReturnDate` (日)。どちらか欠ければ null。 */
   mismatchDays: number | null;
+  /** 荷を積んだまま帰着先の営業所に途中で寄る見込み。無ければ null。 */
+  stopover?: StopoverForecast | null;
+  /** 今日以降の「積置休み」行の日付 (昇順)。 */
+  stockRestDates?: string[];
+}
+
+/**
+ * 途中で営業所に寄る理由。
+ * - `weekend` — 営業所に着く日から納入日の前日までに土日がある
+ * - `slack` — 営業所経由でも納入日の前日までに着いてしまう (1 日以上余る)
+ * - `stock_rest` — 上の 2 つは無いが、その間に「積置休み」の行がある (補助)
+ */
+export type StopoverReason = "weekend" | "slack" | "stock_rest";
+
+export interface StopoverForecast {
+  /** 営業所に着く見込み (ISO 8601、UTC)。 */
+  depotEta: string;
+  reason: StopoverReason;
+  /** 寄った後に向かう納入 (積んでいる荷のうち最も早いもの)。 */
+  nextDelivery: { date: string; area: string };
 }
 
 /** JST の暦日 (`yyyy-mm-dd`)。 */
@@ -150,6 +199,113 @@ export function findLastDelivery(
   return last;
 }
 
+/** 監視中の乗務員の行の枝番に絞る。乗務員の行が無ければそのまま返す (絞れないので混ざりうる)。 */
+export function selectOwnRows(
+  rows: readonly IchibanTripRow[],
+  driverCode: string | null,
+): IchibanTripRow[] {
+  let own: IchibanTripRow | null = null;
+  for (const row of rows) {
+    if (driverCode === null || row.driver_code !== driverCode) continue;
+    if (own === null || row.sale_date > own.sale_date) own = row;
+  }
+  if (own === null) return [...rows];
+  const branch = own.vehicle_branch;
+  return rows.filter((row) => row.vehicle_branch === branch);
+}
+
+/** 卸し終えて走り出す時刻 (納入日の `departAfterDeliveryHour` 時 JST)。 */
+function deliveryDoneAt(row: IchibanTripRow, params: ReturnEtaParams): Date {
+  return jstDateAtHour(row.delivery_date as string, params.departAfterDeliveryHour);
+}
+
+/**
+ * いま積んでいる荷のうち、最も早く卸すもの。**積日 (`sale_date`) が今日以前で、まだ卸し終えて
+ * いない** 運送行を「積んでいる」とみなす。積日が先の行は次の運行なので数えない
+ * (営業所に戻った後の運行がもう入っていても、帰着を「途中」と読み違えないため)。
+ */
+export function findCargoOnBoard(
+  rows: readonly IchibanTripRow[],
+  now: Date,
+  params: ReturnEtaParams = DEFAULT_RETURN_ETA_PARAMS,
+): IchibanTripRow | null {
+  const today = jstDate(now);
+  let next: IchibanTripRow | null = null;
+  for (const row of rows) {
+    if (!isTransportRow(row) || row.delivery_date === null || row.sale_date > today) continue;
+    if (deliveryDoneAt(row, params) <= now) continue;
+    if (next === null || row.delivery_date < (next.delivery_date as string)) next = row;
+  }
+  return next;
+}
+
+/** 今日以降の積置休み行の日付 (重複なし・昇順)。 */
+export function findStockRestDates(rows: readonly IchibanTripRow[], today: string): string[] {
+  const dates = new Set<string>();
+  for (const row of rows) {
+    if (row.customer_code !== RECORD_BOOK_CUSTOMER || row.item_name.trim() !== STOCK_REST_ITEM_NAME) {
+      continue;
+    }
+    if (row.sale_date >= today) dates.add(row.sale_date);
+  }
+  return [...dates].sort();
+}
+
+/** `from` から `toExclusive` の前日までの暦日 (`yyyy-mm-dd`)。 */
+function datesBetween(from: string, toExclusive: string): string[] {
+  const out: string[] = [];
+  for (let t = Date.parse(`${from}T00:00:00Z`); t < Date.parse(`${toExclusive}T00:00:00Z`); t += DAY_MS) {
+    out.push(new Date(t).toISOString().slice(0, 10));
+  }
+  return out;
+}
+
+/** 土曜か日曜か (暦日の曜日。祝日は見ない)。 */
+export function isWeekend(date: string): boolean {
+  const day = new Date(`${date}T00:00:00Z`).getUTCDay();
+  return day === 0 || day === 6;
+}
+
+/**
+ * 積んでいる荷を卸しに行く途中で、帰着先の営業所に寄るか。
+ *
+ * 営業所が「今の位置 → 次の納入先」の道筋にある (寄り道が小さい) ことが前提。そのうえで、
+ * 待つ理由があるときだけ寄るとみなす — 平日に通り過ぎるだけの車まで「寄る」と言わない。
+ */
+export function forecastStopover(input: {
+  now: Date;
+  depot: LatLng;
+  position: LatLng | null;
+  next: IchibanTripRow | null;
+  nextPoint: LatLng | null;
+  stockRestDates: readonly string[];
+  params: ReturnEtaParams;
+}): StopoverForecast | null {
+  const { now, depot, position, next, nextPoint, params } = input;
+  if (next === null || !isValidLatLng(position) || !isValidLatLng(nextPoint)) return null;
+  // 3 点とも有効な座標なので haversineKm は null を返さない。
+  const toDepot = haversineKm(position, depot) as number;
+  const depotToNext = haversineKm(depot, nextPoint) as number;
+  const direct = haversineKm(position, nextPoint) as number;
+  const detour = toDepot + depotToNext - direct;
+  if (detour > Math.max(params.stopoverMaxDetourKm, direct * params.stopoverMaxDetourRatio)) return null;
+
+  const deliveryDate = next.delivery_date as string;
+  const depotEta = new Date(now.getTime() + travelMs(toDepot, params));
+  const waitDates = datesBetween(jstDate(depotEta), deliveryDate);
+  const reachDest = new Date(depotEta.getTime() + travelMs(depotToNext, params));
+  let reason: StopoverReason | null = null;
+  if (waitDates.some(isWeekend)) reason = "weekend";
+  else if (daysBetween(jstDate(reachDest), deliveryDate) >= 1) reason = "slack";
+  else if (input.stockRestDates.some((d) => waitDates.includes(d))) reason = "stock_rest";
+  if (reason === null) return null;
+  return {
+    depotEta: depotEta.toISOString(),
+    reason,
+    nextDelivery: { date: deliveryDate, area: next.dest_area_name },
+  };
+}
+
 /** 今日以降で最も早い帰庫行の日付。 */
 export function findPlannedReturnDate(
   rows: readonly IchibanTripRow[],
@@ -188,6 +344,18 @@ export function estimateReturnEta(input: ReturnEtaInput): ReturnEta {
     origin = input.position;
   }
 
+  const stockRestDates = findStockRestDates(input.rows, today);
+  const next = input.stoppedAtDepot ? null : findCargoOnBoard(input.rows, input.now, params);
+  const stopover = forecastStopover({
+    now: input.now,
+    depot: input.depot,
+    position: input.position,
+    next,
+    nextPoint: next ? (input.areaPoints.get(next.dest_area_name) ?? null) : null,
+    stockRestDates,
+    params,
+  });
+
   const straightKm = origin ? haversineKm(origin, input.depot) : null;
   if (straightKm === null) {
     return {
@@ -198,6 +366,8 @@ export function estimateReturnEta(input: ReturnEtaInput): ReturnEta {
       lastDelivery,
       plannedReturnDate,
       mismatchDays: null,
+      stopover,
+      stockRestDates,
     };
   }
   const eta = new Date(departAt.getTime() + travelMs(straightKm, params));
@@ -210,5 +380,7 @@ export function estimateReturnEta(input: ReturnEtaInput): ReturnEta {
     lastDelivery,
     plannedReturnDate,
     mismatchDays: plannedReturnDate === null ? null : daysBetween(plannedReturnDate, etaDate),
+    stopover,
+    stockRestDates,
   };
 }
