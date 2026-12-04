@@ -55,7 +55,7 @@ function snap(over: Partial<VehicleSnapshot>): VehicleSnapshot {
 
 let db: SqliteD1;
 beforeEach(async () => {
-  db = await openSqliteD1(["0023_create_return_watch.sql"]);
+  db = await openSqliteD1(["0023_create_return_watch.sql", "0024_return_watch_departed_at.sql"]);
 });
 
 function seedWatch(over: Partial<ReturnWatchRow> = {}): number {
@@ -73,11 +73,12 @@ function seedWatch(over: Partial<ReturnWatchRow> = {}): number {
     eta_date: null,
     prev_eta_date: null,
     eta_updated_at: null,
+    departed_at: null,
     ...over,
   };
   db.exec(
-    "INSERT INTO return_watches (comp_id, vehicle_cd, vehicle_name, driver_code, driver_name, depot_key, status, created_at, ended_at, eta_json, eta_date, prev_eta_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    r.comp_id, r.vehicle_cd, r.vehicle_name, r.driver_code, r.driver_name, r.depot_key, r.status, r.created_at, r.ended_at, r.eta_json, r.eta_date, r.prev_eta_date,
+    "INSERT INTO return_watches (comp_id, vehicle_cd, vehicle_name, driver_code, driver_name, depot_key, status, created_at, ended_at, eta_json, eta_date, prev_eta_date, departed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    r.comp_id, r.vehicle_cd, r.vehicle_name, r.driver_code, r.driver_name, r.depot_key, r.status, r.created_at, r.ended_at, r.eta_json, r.eta_date, r.prev_eta_date, r.departed_at,
   );
   return Number(db.rows("SELECT MAX(id) AS id FROM return_watches")[0].id);
 }
@@ -86,7 +87,7 @@ function watchRow(over: Partial<ReturnWatchRow> = {}): ReturnWatchRow {
   return {
     id: 1, comp_id: COMP, vehicle_cd: "3001", vehicle_name: "架空100か3001", driver_code: "9001", driver_name: "架空　太郎",
     depot_key: "kitakyushu", status: "active", created_at: "", ended_at: null, eta_json: null, eta_date: null,
-    prev_eta_date: null, eta_updated_at: null, ...over,
+    prev_eta_date: null, eta_updated_at: null, departed_at: null, ...over,
   };
 }
 
@@ -263,8 +264,27 @@ describe("refreshReturnWatches", () => {
     expect(db.count("return_area_points")).toBe(1);
   });
 
+  it("登録時に営業所にいた車両は終わらせず、離れたら departed_at を書く", async () => {
+    const id = seedWatch();
+    const { d, sent } = deps();
+    const at = point({ latitude: KITA.point.lat, longitude: KITA.point.lng, allState: "運行外" });
+    const r = await refreshReturnWatches(d, COMP, [at], NOW);
+    expect(r).toMatchObject({ arrived: 0, updated: 1 });
+    expect(sent).toEqual([]);
+    expect(db.rows("SELECT status, departed_at FROM return_watches WHERE id = ?", id)[0]).toEqual({ status: "active", departed_at: null });
+    // 位置が無い回も出発とはみなさない
+    await refreshReturnWatches(d, COMP, [point({ latitude: null, longitude: null })], NOW);
+    expect(db.rows("SELECT departed_at FROM return_watches WHERE id = ?", id)[0].departed_at).toBeNull();
+    // 営業所の外で見えたら出発
+    await refreshReturnWatches(d, COMP, [point({})], NOW);
+    expect(db.rows("SELECT departed_at FROM return_watches WHERE id = ?", id)[0].departed_at).toBe(NOW.toISOString());
+    // 戻って運行外 → 帰着
+    await refreshReturnWatches(d, COMP, [at], NOW);
+    expect(sent).toHaveLength(1);
+  });
+
   it("営業所で運行終了したら ended にして 1 通送る", async () => {
-    seedWatch();
+    seedWatch({ departed_at: "2026-12-03T00:00:00.000Z" });
     const { d, sent } = deps();
     const at = point({ latitude: KITA.point.lat, longitude: KITA.point.lng, allState: "運行終了" });
     const r = await refreshReturnWatches(d, COMP, [at], NOW);
@@ -274,7 +294,7 @@ describe("refreshReturnWatches", () => {
   });
 
   it("帰着の通知が失敗しても ended にし、失敗を返す", async () => {
-    seedWatch();
+    seedWatch({ departed_at: "2026-12-03T00:00:00.000Z" });
     const { d } = deps({ notify: async () => { throw new Error("宛先未設定"); } });
     const at = point({ latitude: KITA.point.lat, longitude: KITA.point.lng, allState: "運行外" });
     const r = await refreshReturnWatches(d, COMP, [at], NOW);
