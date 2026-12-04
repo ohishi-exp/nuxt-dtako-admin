@@ -38,7 +38,7 @@ import type {
   KushiroLegInput,
   KushiroOperationInput,
 } from '../src/kushiro-loading-legs'
-import { DEPOTS, haversineKm } from '../src/depot-distance'
+import { DEPOTS, haversineKm } from '../../dtako-scraper-relay/src/depot-distance'
 import { UNKNOWN_PLACE, routePlace } from '../src/route-place'
 import rawOperations from '../../../tests/fixtures/kushiro-loading/operations-2026-07.json'
 import rawIdles from '../../../tests/fixtures/kushiro-loading/deadhead-idle-2026-07.json'

@@ -27,6 +27,9 @@ export default defineConfig({
       // 動かない」だけに見える。実害 #957 / 気づきにくさの実例 #954)。
       include: [
         'src/auth-decision.ts',
+        'src/depot-distance.ts',
+        'src/return-eta.ts',
+        'src/gsi-geocode.ts',
         'src/theearth-client.ts',
         'src/alc-internal-upload.ts',
         'src/theearth-venus-client.ts',

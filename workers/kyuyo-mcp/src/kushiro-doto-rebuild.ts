@@ -82,8 +82,8 @@
  * 差km の金額化は #796 の `deadheadFuelYen`(差km, 燃費, 単価) で**別立て**に出し、
  * `OperationMargin.fuelYen` (実績) と足したり引いたりしない。
  */
-import { DEPOTS, haversineKm, isValidLatLng } from "./depot-distance";
-import type { DepotKey, LatLng } from "./depot-distance";
+import { DEPOTS, haversineKm, isValidLatLng } from "../../dtako-scraper-relay/src/depot-distance";
+import type { DepotKey, LatLng } from "../../dtako-scraper-relay/src/depot-distance";
 import { DEPOT_KEYS, SECONDS_PER_HOUR, deadheadFuelYen, isKushiroLoadingLeg } from "./kushiro-loading-legs";
 import type { FuelRate, KushiroLegInput, KushiroOperationInput } from "./kushiro-loading-legs";
 import { routePlace } from "./route-place";

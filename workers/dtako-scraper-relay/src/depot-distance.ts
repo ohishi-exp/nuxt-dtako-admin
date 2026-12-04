@@ -8,6 +8,13 @@
  * (= `getGpsForCell` の戻り値) から type-only import しているが、worker 側にその
  * モジュールは無いので**同じ形の型をここで宣言**している。
  *
+ * ## 置き場所が relay なのは
+ *
+ * relay の帰着予定 (`return-eta.ts`) と kyuyo-mcp (`kushiro-*.ts`) の両方が使う。
+ * kyuyo-mcp は relay の src を直接 import できる (`mcp/tools.ts` が既にそうしている) が、
+ * 逆はできないので relay に置き、**写しは app 側との 2 か所のまま**にする
+ * (以前は kyuyo-mcp にあった。relay にもう 1 本写すと 3 か所になるため移した)。
+ *
  * ## 距離は直線 (道なり ではない)
  *
  * 初弾は桁感を掴むのが目的なので直線距離 (haversine) で出す。**直線は道なりの下限**

@@ -88,8 +88,8 @@ import type {
   SensitivityRow,
 } from "../kushiro-doto-rebuild";
 import { DEPOT_KEYS, deadheadFuelYen } from "../kushiro-loading-legs";
-import { DEPOTS, isValidLatLng } from "../depot-distance";
-import type { DepotKey } from "../depot-distance";
+import { DEPOTS, isValidLatLng } from "../../../dtako-scraper-relay/src/depot-distance";
+import type { DepotKey } from "../../../dtako-scraper-relay/src/depot-distance";
 import type { Env } from "../env";
 import {
   companiesListPrefix,

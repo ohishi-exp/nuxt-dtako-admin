@@ -1,4 +1,4 @@
-// **app/utils 側テストの双子** (Refs #760 の 34)。`workers/kyuyo-mcp/src/depot-distance.ts` は
+// **app/utils 側テストの双子** (Refs #760 の 34)。`workers/dtako-scraper-relay/src/depot-distance.ts` は
 // `app/utils/depot-distance.ts` の移植なので、**テストも同じ入力・同じ期待値**をそのまま当てる
 // (worker から app 側は import できない、Refs #268)。
 // app 側にある `getGpsForCell` (イベントCSV パーサ) と繋ぐ節だけは、worker に
