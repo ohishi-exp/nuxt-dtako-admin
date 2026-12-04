@@ -282,6 +282,7 @@ import {
   getVehicleLogTrack,
   getVehicleStates,
   getVehicleStatesRaw,
+  mapVehicleStateRow,
   openDvrFileStream,
   requestDvrDownloadPath,
   requestDvrFileTransfer,
@@ -593,8 +594,18 @@ import {
 import { sendLineworksTextViaAlcInternalProxy } from "./lineworks-notify";
 import {
   buildScrapeFailureNotification,
+  resolveLineworksTargetVar,
   resolveScrapeAlertTarget,
 } from "./scrape-alert";
+import {
+  buildDailyMessage,
+  handleReturnWatchRoute,
+  listActiveWatches,
+  refreshReturnWatches,
+  RETURN_ETA_TARGET_VAR,
+  type ReturnWatchDb,
+} from "./return-watch";
+import { geocodeArea } from "./gsi-geocode";
 import {
   ALERT_REASON_FOLD_FAILED,
   ALERT_REASON_FOLD_NOT_CONFIGURED,
@@ -1155,6 +1166,11 @@ export interface RelayEnv {
    * **未設定は fail-closed** (通知を送らず、送らなかったことを `console.error`
    * に出す)。検証は `scrape-alert.ts` の `resolveScrapeAlertTarget`。 */
   SCRAPE_ALERT_TARGET?: string;
+  /** 帰着予定の通知の宛先 (`return-watch.ts`)。JSON 1 件 `{"recipient_id":"<uuid>"}`
+   * (notify の recipients で作った個人宛て) か `{"channel_id":"<uuid>"}`。
+   * `SCRAPE_ALERT_TARGET` と同じ作法 (dashboard の plain 変数、値は commit しない)。
+   * 未設定は fail-closed。 */
+  RETURN_ETA_TARGET?: string;
   /** 取り込み失敗のメール (Refs #1206)。Email Routing の `send_email` binding で、
    * **本番 (トップレベル) にだけ**ある。宛先・送り元は KV `scrape_alert_email`
    * (`scrape-alert-email.ts`)。無ければメールは送らず、送らなかったことを
@@ -1481,6 +1497,11 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     // 同じ DO に載る (`VEHICLE_STATE_CRON` の doc)。到達条件は /cron/dvr と同じ。
     if (url.pathname === "/cron/vehicle-state" && request.method === "POST") {
       return this.handleCronVehicleState(request);
+    }
+
+    // 帰着予定の一覧を毎朝 1 通 (`RETURN_ETA_DAILY_CRON`)。D1 を読んで送るだけで theearth には触らない。
+    if (url.pathname === "/cron/return-eta-daily" && request.method === "POST") {
+      return this.handleCronReturnEtaDaily(request);
     }
 
     // 直近 1 回の車輌動態取り込みの結末を読む。cron の実行履歴は Cloudflare 側から
@@ -5744,6 +5765,19 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     if (url.pathname === "/restraint-api/wage-master/csv" && request.method === "POST") {
       return this.handleWageMasterCsvImport(record!, request);
     }
+    // ---- 監視対象車両の帰着予定 (D1)。comp は viewer 認可で決まった record.compId だけ ----
+    if (url.pathname === "/restraint-api/return-watch") {
+      if (!this.env.DTAKO_DB) return dvrJsonError(503, "DTAKO_DB が未設定です");
+      const out = await handleReturnWatchRoute(
+        this.env.DTAKO_DB as unknown as ReturnWatchDb,
+        record!.compId,
+        request.method,
+        url,
+        () => request.json(),
+        new Date(),
+      );
+      return Response.json(out.body, { status: out.status });
+    }
     // ---- 社員マスタ (D1、金額は持たない。Refs #367) ----
     if (url.pathname === "/restraint-api/employee-master" && request.method === "GET") {
       return this.handleEmployeeMasterGet(record!);
@@ -7847,6 +7881,74 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
   }
 
+  /** 帰着予定の 10 分 tick (`return-watch.ts`)。監視対象が無ければ D1 に車両の写しを置くだけ。 */
+  private async refreshReturnWatch(compId: string, rows: Record<string, unknown>[]): Promise<void> {
+    if (!this.env.DTAKO_DB) return;
+    const ichiban = this.env.ICHIBAN_DB;
+    try {
+      const result = await refreshReturnWatches(
+        {
+          db: this.env.DTAKO_DB as unknown as ReturnWatchDb,
+          fetchIchiban: async (path) => {
+            if (!ichiban) throw new Error("ICHIBAN_DB binding が未設定です");
+            const res = await ichiban.fetch(new Request(`https://ichiban${path}`));
+            if (!res.ok) throw new Error(`一番星が HTTP ${res.status} を返しました`);
+            return res.json();
+          },
+          geocode: (area) => geocodeArea(area, (u, init) => fetch(u, init)),
+          notify: (text) => this.sendReturnEtaText(text),
+        },
+        compId,
+        rows.map(mapVehicleStateRow),
+        new Date(),
+      );
+      if (result.watched > 0 || result.errors.length > 0) {
+        console.log(JSON.stringify({ return_watch: "refreshed", comp_id: compId, ...result }));
+      }
+    } catch (err) {
+      console.error(JSON.stringify({ return_watch: "failed", comp_id: compId, error: describeUnknownError(err) }));
+    }
+  }
+
+  /** 帰着予定の通知を 1 通。宛先未設定・secret 未設定は投げる (呼び手が記録する)。 */
+  private async sendReturnEtaText(text: string): Promise<void> {
+    const target = resolveLineworksTargetVar(this.env.RETURN_ETA_TARGET, RETURN_ETA_TARGET_VAR, "帰着予定の通知");
+    if (!target.ok) throw new Error(target.error);
+    const sharedSecret = await resolveSecret(this.env.INTERNAL_SHARED_SECRET);
+    if (!sharedSecret) throw new Error("INTERNAL_SHARED_SECRET 未設定のため帰着予定の通知を送っていません");
+    await sendLineworksTextViaAlcInternalProxy(
+      { sharedSecret, destination: target.destination, text },
+      this.env.AUTH_WORKER.fetch.bind(this.env.AUTH_WORKER),
+    );
+  }
+
+  /** 毎朝の一覧 (`RETURN_ETA_DAILY_CRON`)。 */
+  private async handleCronReturnEtaDaily(request: Request): Promise<Response> {
+    let body: { comp_id?: unknown };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return dvrJsonError(400, "body must be JSON");
+    }
+    const compId = typeof body.comp_id === "string" ? body.comp_id.trim() : "";
+    if (!compId) return dvrJsonError(400, "comp_id は必須です");
+    if (!this.env.DTAKO_DB) return dvrJsonError(503, "DTAKO_DB が未設定です");
+    const now = new Date();
+    const watches = await listActiveWatches(this.env.DTAKO_DB as unknown as ReturnWatchDb, compId);
+    if (watches.length === 0) {
+      return Response.json({ ok: true, comp_id: compId, sent: false, watches: 0 });
+    }
+    try {
+      await this.sendReturnEtaText(buildDailyMessage(watches, now));
+    } catch (err) {
+      const error = describeUnknownError(err);
+      console.error(JSON.stringify({ return_eta_daily: "not_sent", comp_id: compId, error }));
+      return Response.json({ ok: false, comp_id: compId, error }, { status: 502 });
+    }
+    console.log(JSON.stringify({ return_eta_daily: "sent", comp_id: compId, watches: watches.length }));
+    return Response.json({ ok: true, comp_id: compId, sent: true, watches: watches.length });
+  }
+
   /** 車輌動態取り込みの本体 (`scrapeQueue` の直列化の中でだけ呼ばれる)。 */
   private async runVehicleStateCron(
     account: DtakoAccountRaw,
@@ -7877,6 +7979,9 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       // からも作らない (comp_id を知っている者が任意テナントへ書ける形にしない、
       // Refs ippoan/rust-alc-api#434)。
       outcome = await ingestVehicleStates({ tenantId: account.tenant_id, rows }, rpc);
+      // 帰着予定の再計算は取り込みの後ろ。**ここの失敗で取り込みの結末を変えない**
+      // (`refreshReturnWatches` は投げない。結果はログだけ)。
+      await this.refreshReturnWatch(account.comp_id, rows);
 
       const finishedAt = new Date().toISOString();
       console.log(

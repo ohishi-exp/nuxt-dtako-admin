@@ -82,6 +82,15 @@ export const VEHICLE_STATE_CRON = DVR_CRON;
  * **本番の社内フォルダへ書くので staging には足さない** (wrangler.toml の注記)。
  */
 export const ICHIBAN_MAKECSV_CRON = "0 20 * * *";
+/**
+ * 監視対象車両の帰着予定の一覧を LINE WORKS へ送る cron 式 (UTC)。**JST 8:00**
+ * (ユーザー決定 2026-12-04)。ETA の再計算そのものは 10 分 tick (`VEHICLE_STATE_CRON`) が
+ * 済ませているので、ここは D1 を読んで 1 通送るだけで theearth には触らない。
+ * 対象は `VEHICLE_STATE_TARGETS` の会社 (tick が ETA を書くのと同じ集合)。
+ * 宛先 `RETURN_ETA_TARGET` 未設定は DO 側で fail-closed (送らずにログ)。
+ * ★ staging には足さない (本番と同じ宛先へ送ってしまうため)。
+ */
+export const RETURN_ETA_DAILY_CRON = "0 23 * * *";
 
 /** 一番星突合の cron が回す月。当月 + **JST の 15 日まで**は前月も (月初は前月の
  * 一番星側の締めが続いているため)。前月を先に並べる。 */
@@ -502,7 +511,7 @@ export async function dispatchEtcAccounts(
 export const DTAKO_ACCOUNTS_EMPTY_DETAIL = "DTAKO_ACCOUNTS 未設定のため skip";
 
 export interface CronRunResult {
-  kind: "dtako" | "etc" | "restraint" | "netprint" | "driver-master" | "dvr" | "vehicle-state" | "ichiban-makecsv" | "none";
+  kind: "dtako" | "etc" | "restraint" | "netprint" | "driver-master" | "dvr" | "vehicle-state" | "ichiban-makecsv" | "return-eta-daily" | "none";
   target: string;
   ok: boolean;
   detail: string;
@@ -805,6 +814,16 @@ export async function runScheduledCron(
       }
     }
     return results;
+  }
+
+  if (cron === RETURN_ETA_DAILY_CRON) {
+    return dispatchCompIdTargets(
+      "return-eta-daily",
+      parseVehicleStateTargets(env.vehicleStateTargetsRaw),
+      "/cron/return-eta-daily",
+      "VEHICLE_STATE_TARGETS",
+      callDo,
+    );
   }
 
   return [{ kind: "none", target: cron, ok: false, detail: "未知の cron 式です (wrangler.toml の triggers と cron.ts の定数がズレています)" }];

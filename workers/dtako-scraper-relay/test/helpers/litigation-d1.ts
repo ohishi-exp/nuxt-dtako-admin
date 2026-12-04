@@ -110,6 +110,11 @@ export class SqliteD1 {
 
 /** migrations 0017〜0019 を当てた in-memory の SQLite を開く。 */
 export async function openLitigationD1(): Promise<SqliteD1> {
+  return openSqliteD1(MIGRATIONS);
+}
+
+/** 指定の migrations を当てた in-memory の SQLite を開く (帰着予定 `return-watch.test.ts` も使う)。 */
+export async function openSqliteD1(migrations: readonly string[]): Promise<SqliteD1> {
   const sqlite = (await import(/* @vite-ignore */ "node" + ":sqlite")) as {
     DatabaseSync: new (path: string) => SqliteDatabase;
   };
@@ -117,7 +122,7 @@ export async function openLitigationD1(): Promise<SqliteD1> {
     readFileSync: (p: string, enc: string) => string;
   };
   const db = new sqlite.DatabaseSync(":memory:");
-  for (const name of MIGRATIONS) db.exec(fs.readFileSync(`../../migrations/${name}`, "utf8"));
+  for (const name of migrations) db.exec(fs.readFileSync(`../../migrations/${name}`, "utf8"));
   return new SqliteD1(db);
 }
 

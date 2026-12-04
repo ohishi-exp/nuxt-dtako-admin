@@ -1,0 +1,361 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import {
+  buildArrivedMessage,
+  buildDailyMessage,
+  describeWatchLine,
+  findReturnDepot,
+  handleReturnWatchRoute,
+  hasArrived,
+  ichibanTripsPath,
+  ichibanVehicleCode,
+  listActiveWatches,
+  loadVehicleSnapshot,
+  parseDriverName,
+  parseIchibanTrips,
+  refreshReturnWatches,
+  RETURN_DEPOTS,
+  toVehicleSnapshots,
+  type RefreshDeps,
+  type ReturnWatchRow,
+  type VehicleSnapshot,
+} from "../src/return-watch";
+import type { VehicleStatePoint } from "../src/theearth-venus-client";
+import type { LatLng } from "../src/depot-distance";
+import { openSqliteD1, type SqliteD1 } from "./helpers/litigation-d1";
+
+// 車両・乗務員・地域はすべて架空。営業所の座標だけは RETURN_DEPOTS の値を使う。
+const COMP = "11111111";
+const NOW = new Date("2026-12-04T01:00:00Z"); // 10:00 JST
+const KITA = findReturnDepot("kitakyushu")!;
+const AWAY: LatLng = { lat: 34.5, lng: 133.5 };
+
+function point(over: Partial<VehicleStatePoint>): VehicleStatePoint {
+  return {
+    vehicleCd: "3001",
+    vehicleName: "架空100か3001",
+    branchName: null,
+    driverName: "(9001)架空　太郎",
+    latitude: AWAY.lat,
+    longitude: AWAY.lng,
+    dataDatetime: "12/04 09:58",
+    comuDatetime: null,
+    speed: 0,
+    revo: 0,
+    direction: 0,
+    currentWorkName: null,
+    allState: "運転",
+    address: "架空県",
+    ...over,
+  };
+}
+
+function snap(over: Partial<VehicleSnapshot>): VehicleSnapshot {
+  return toVehicleSnapshots([point({})]).map((v) => ({ ...v, ...over }))[0];
+}
+
+let db: SqliteD1;
+beforeEach(async () => {
+  db = await openSqliteD1(["0023_create_return_watch.sql"]);
+});
+
+function seedWatch(over: Partial<ReturnWatchRow> = {}): number {
+  const r: Omit<ReturnWatchRow, "id"> = {
+    comp_id: COMP,
+    vehicle_cd: "3001",
+    vehicle_name: "架空100か3001",
+    driver_code: "9001",
+    driver_name: "架空　太郎",
+    depot_key: "kitakyushu",
+    status: "active",
+    created_at: "2026-12-01T00:00:00.000Z",
+    ended_at: null,
+    eta_json: null,
+    eta_date: null,
+    prev_eta_date: null,
+    eta_updated_at: null,
+    ...over,
+  };
+  db.exec(
+    "INSERT INTO return_watches (comp_id, vehicle_cd, vehicle_name, driver_code, driver_name, depot_key, status, created_at, ended_at, eta_json, eta_date, prev_eta_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    r.comp_id, r.vehicle_cd, r.vehicle_name, r.driver_code, r.driver_name, r.depot_key, r.status, r.created_at, r.ended_at, r.eta_json, r.eta_date, r.prev_eta_date,
+  );
+  return Number(db.rows("SELECT MAX(id) AS id FROM return_watches")[0].id);
+}
+
+function watchRow(over: Partial<ReturnWatchRow> = {}): ReturnWatchRow {
+  return {
+    id: 1, comp_id: COMP, vehicle_cd: "3001", vehicle_name: "架空100か3001", driver_code: "9001", driver_name: "架空　太郎",
+    depot_key: "kitakyushu", status: "active", created_at: "", ended_at: null, eta_json: null, eta_date: null,
+    prev_eta_date: null, eta_updated_at: null, ...over,
+  };
+}
+
+describe("営業所", () => {
+  it("8 か所あり、キーで引ける", () => {
+    expect(RETURN_DEPOTS).toHaveLength(8);
+    expect(KITA.name).toBe("北九州営業所");
+    expect(findReturnDepot("nowhere")).toBeNull();
+  });
+});
+
+describe("parseDriverName", () => {
+  it("(CD)氏名 を分ける。(0) は乗務員なし", () => {
+    expect(parseDriverName("(1234)架空　太郎")).toEqual({ code: "1234", name: "架空　太郎" });
+    expect(parseDriverName("(0)")).toEqual({ code: null, name: null });
+  });
+  it("形が違えば氏名だけ。空・null は両方 null", () => {
+    expect(parseDriverName("架空")).toEqual({ code: null, name: "架空" });
+    expect(parseDriverName(" ")).toEqual({ code: null, name: null });
+    expect(parseDriverName(null)).toEqual({ code: null, name: null });
+  });
+});
+
+describe("toVehicleSnapshots / hasArrived / ichibanVehicleCode", () => {
+  it("VehicleCD の無い行は捨てる", () => {
+    expect(toVehicleSnapshots([point({ vehicleCd: null }), point({})]).map((v) => v.vehicleCd)).toEqual(["3001"]);
+  });
+  it("営業所の半径内で運行終了・運行外なら帰着", () => {
+    const at = { lat: KITA.point.lat + 0.005, lng: KITA.point.lng };
+    expect(hasArrived(snap({ ...at, allState: "運行終了" }), KITA)).toBe(true);
+    expect(hasArrived(snap({ ...at, allState: " 運行外 " }), KITA)).toBe(true);
+  });
+  it("走行中・遠い・位置なし・状態なしは帰着でない", () => {
+    const at = { lat: KITA.point.lat, lng: KITA.point.lng };
+    expect(hasArrived(snap({ ...at, allState: "運転" }), KITA)).toBe(false);
+    expect(hasArrived(snap({ allState: "運行終了" }), KITA)).toBe(false);
+    expect(hasArrived(snap({ lat: null, allState: "運行終了" }), KITA)).toBe(false);
+    expect(hasArrived(snap({ lat: 999, lng: 999, allState: "運行終了" }), KITA)).toBe(false);
+    expect(hasArrived(snap({ ...at, allState: null }), KITA)).toBe(false);
+  });
+  it("一番星の車輌C は下 4 桁を 0 埋め", () => {
+    expect(ichibanVehicleCode("10040")).toBe("0040");
+    expect(ichibanVehicleCode("3829")).toBe("3829");
+    expect(ichibanVehicleCode("x")).toBeNull();
+  });
+});
+
+describe("一番星", () => {
+  it("今日の 3 日前〜21 日後を車輌C で引く", () => {
+    expect(ichibanTripsPath("0040", NOW)).toBe("/api/sales/vehicle-daily?from=2026-12-01&to=2026-12-25&vehicle=0040&limit=500");
+  });
+  it("推定に使う列だけ取り、delivery_date が無い/空なら null", () => {
+    const rows = parseIchibanTrips({
+      data: [
+        { sale_date: "2026-12-04", delivery_date: "2026-12-05", customer_code: "1", dest_area_name: " 架空県甲市 ", item_name: "x", request_kind: "0" },
+        { sale_date: "2026-12-04", delivery_date: "" },
+        { sale_date: 1 },
+      ],
+    });
+    expect(rows[0]).toEqual({ sale_date: "2026-12-04", delivery_date: "2026-12-05", customer_code: "1", dest_area_name: "架空県甲市", item_name: "x", request_kind: "0" });
+    expect(rows[1].delivery_date).toBeNull();
+    expect(rows[2]).toEqual({ sale_date: "", delivery_date: null, customer_code: "", dest_area_name: "", item_name: "", request_kind: "" });
+  });
+  it("data が配列でなければ投げる", () => {
+    expect(() => parseIchibanTrips({})).toThrow("data が配列でない");
+    expect(() => parseIchibanTrips(null)).toThrow("data が配列でない");
+  });
+});
+
+describe("文面", () => {
+  const eta = (over: Record<string, unknown>) =>
+    JSON.stringify({
+      basis: "current_position", eta: "2026-12-05T03:30:00.000Z", etaDate: "2026-12-05", straightKm: 100,
+      lastDelivery: null, plannedReturnDate: null, mismatchDays: null, ...over,
+    });
+
+  it("現在地からの推定", () => {
+    expect(describeWatchLine(watchRow({ eta_json: eta({}), eta_date: "2026-12-05" }))).toBe(
+      "北九州営業所 ← 架空100か3001 架空　太郎: 12/5 12:30 頃 (現在地から)",
+    );
+  });
+  it("卸し後の推定・帰庫のずれ・日付の変更", () => {
+    const line = describeWatchLine(
+      watchRow({
+        eta_json: eta({ basis: "last_delivery", lastDelivery: { date: "2026-12-04", area: "架空県甲市" }, plannedReturnDate: "2026-12-04", mismatchDays: 1 }),
+        eta_date: "2026-12-05",
+        prev_eta_date: "2026-12-04",
+      }),
+    );
+    expect(line).toBe("北九州営業所 ← 架空100か3001 架空　太郎: 12/5 12:30 頃 (12/4 架空県甲市 卸し後) [帰庫予定 12/4 / +1日ずれ] ※変更 12/4→12/5");
+  });
+  it("帰庫が前にずれる・ずれ 0・lastDelivery の無い last_delivery", () => {
+    expect(describeWatchLine(watchRow({ eta_json: eta({ plannedReturnDate: "2026-12-06", mismatchDays: -1 }) }))).toContain("[帰庫予定 12/6 / -1日ずれ]");
+    expect(describeWatchLine(watchRow({ eta_json: eta({ plannedReturnDate: "2026-12-05", mismatchDays: 0 }) }))).toContain("[帰庫予定 12/5]");
+    expect(describeWatchLine(watchRow({ eta_json: eta({ basis: "last_delivery" }) }))).toContain("(現在地から)");
+  });
+  it("推定できない・壊れた JSON・知らない営業所・氏名なし", () => {
+    expect(describeWatchLine(watchRow({ eta_json: null }))).toContain("推定できません");
+    expect(describeWatchLine(watchRow({ eta_json: "{" }))).toContain("推定できません");
+    expect(describeWatchLine(watchRow({ eta_json: eta({ eta: null }) }))).toContain("推定できません");
+    expect(describeWatchLine(watchRow({ depot_key: "x", driver_name: null, vehicle_name: null }))).toMatch(/^x ← 3001:/);
+  });
+  it("日次の一覧と帰着", () => {
+    expect(buildDailyMessage([], NOW)).toBe("【帰着予定】12/4 朝 (0 台)\n監視中の車両はありません");
+    expect(buildDailyMessage([watchRow({ eta_json: eta({}) })], NOW).split("\n")).toHaveLength(2);
+    expect(buildArrivedMessage(watchRow(), KITA, snap({ allState: "運行終了" }), NOW)).toBe(
+      "【帰着】架空100か3001 架空　太郎 が北九州営業所に戻りました (運行終了, 12/4 10:00 確認)",
+    );
+  });
+});
+
+describe("refreshReturnWatches", () => {
+  const A_POINT: LatLng = { lat: 34.0, lng: 131.0 };
+  function deps(over: Partial<RefreshDeps> = {}) {
+    const sent: string[] = [];
+    const geocoded: string[] = [];
+    const fetched: string[] = [];
+    const d: RefreshDeps = {
+      db,
+      fetchIchiban: async (path) => {
+        fetched.push(path);
+        return {
+          data: [
+            { sale_date: "2026-12-04", delivery_date: "2026-12-05", customer_code: "100001", dest_area_name: "架空県甲市", item_name: "", request_kind: "0" },
+            { sale_date: "2026-12-04", delivery_date: "2026-12-05", customer_code: "100001", dest_area_name: "", item_name: "", request_kind: "0" },
+            { sale_date: "2026-12-01", delivery_date: "2026-12-01", customer_code: "100001", dest_area_name: "架空県乙市", item_name: "", request_kind: "0" },
+          ],
+        };
+      },
+      geocode: async (area) => {
+        geocoded.push(area);
+        return A_POINT;
+      },
+      notify: async (text) => {
+        sent.push(text);
+      },
+      ...over,
+    };
+    return { d, sent, geocoded, fetched };
+  }
+
+  it("監視対象が無くても車両の写しは置く", async () => {
+    const { d } = deps();
+    const r = await refreshReturnWatches(d, COMP, [point({})], NOW);
+    expect(r).toEqual({ watched: 0, updated: 0, arrived: 0, missing: 0, errors: [] });
+    expect((await loadVehicleSnapshot(db, COMP)).vehicles.map((v) => v.driverCode)).toEqual(["9001"]);
+  });
+
+  it("卸地を座標にして覚え、ETA を書く。2 回目は地理院を叩かない。日付が変われば前の値を残す", async () => {
+    const id = seedWatch({ eta_date: "2026-12-03" });
+    const { d, geocoded, fetched } = deps();
+    const r = await refreshReturnWatches(d, COMP, [point({})], NOW);
+    expect(r).toMatchObject({ watched: 1, updated: 1, errors: [] });
+    expect(fetched).toEqual(["/api/sales/vehicle-daily?from=2026-12-01&to=2026-12-25&vehicle=3001&limit=500"]);
+    expect(geocoded).toEqual(["架空県甲市"]);
+    const row = db.rows("SELECT * FROM return_watches WHERE id = ?", id)[0];
+    expect(JSON.parse(String(row.eta_json)).basis).toBe("last_delivery");
+    expect(row.prev_eta_date).toBe("2026-12-03");
+    expect(db.count("return_area_points")).toBe(1);
+
+    await refreshReturnWatches(d, COMP, [point({})], NOW);
+    expect(geocoded).toEqual(["架空県甲市"]);
+    // 日付が同じなら prev は触らない
+    expect(db.rows("SELECT prev_eta_date FROM return_watches WHERE id = ?", id)[0].prev_eta_date).toBe("2026-12-03");
+  });
+
+  it("引けなかった地域も null で覚え、現在地から推定する", async () => {
+    seedWatch();
+    const { d } = deps({ geocode: async () => null });
+    await refreshReturnWatches(d, COMP, [point({})], NOW);
+    expect(db.rows("SELECT lat FROM return_area_points")[0].lat).toBeNull();
+    expect(JSON.parse(String(db.rows("SELECT eta_json FROM return_watches")[0].eta_json)).basis).toBe("current_position");
+    await refreshReturnWatches(d, COMP, [point({})], NOW);
+    expect(db.count("return_area_points")).toBe(1);
+  });
+
+  it("営業所で運行終了したら ended にして 1 通送る", async () => {
+    seedWatch();
+    const { d, sent } = deps();
+    const at = point({ latitude: KITA.point.lat, longitude: KITA.point.lng, allState: "運行終了" });
+    const r = await refreshReturnWatches(d, COMP, [at], NOW);
+    expect(r).toMatchObject({ arrived: 1, updated: 0 });
+    expect(sent).toHaveLength(1);
+    expect(await listActiveWatches(db, COMP)).toEqual([]);
+  });
+
+  it("帰着の通知が失敗しても ended にし、失敗を返す", async () => {
+    seedWatch();
+    const { d } = deps({ notify: async () => { throw new Error("宛先未設定"); } });
+    const at = point({ latitude: KITA.point.lat, longitude: KITA.point.lng, allState: "運行外" });
+    const r = await refreshReturnWatches(d, COMP, [at], NOW);
+    expect(r.errors).toEqual(["#1 帰着の通知: 宛先未設定"]);
+    expect(db.count("return_watches", "status = 'ended'")).toBe(1);
+  });
+
+  it("車両が動態に無い・一番星が落ちる・車輌C が作れない・知らない営業所", async () => {
+    seedWatch({ vehicle_cd: "9999" });
+    seedWatch({ vehicle_cd: "3001", depot_key: "nowhere" });
+    seedWatch({ vehicle_cd: "abc" });
+    const { d } = deps({ fetchIchiban: async () => { throw "down"; } });
+    const r = await refreshReturnWatches(d, COMP, [point({})], NOW);
+    expect(r.missing).toBe(2);
+    expect(r.updated).toBe(2);
+    expect(r.errors).toEqual(["#1 一番星: down", "#2: 営業所 nowhere が RETURN_DEPOTS にありません"]);
+  });
+
+  it("D1 が落ちても投げずに返す", async () => {
+    db.failWhen = (sql) => sql.startsWith("INSERT INTO return_vehicle_snapshots");
+    const { d } = deps();
+    const r = await refreshReturnWatches(d, COMP, [point({})], NOW);
+    expect(r.errors).toEqual(["return_watches: D1_ERROR: injected failure"]);
+  });
+});
+
+describe("handleReturnWatchRoute", () => {
+  const url = (q = "") => new URL(`https://relay/restraint-api/return-watch${q}`);
+  const call = (method: string, body?: unknown, q = "") =>
+    handleReturnWatchRoute(db, COMP, method, url(q), async () => {
+      if (body instanceof Error) throw body;
+      return body;
+    }, NOW);
+
+  beforeEach(async () => {
+    await refreshReturnWatches({ db, fetchIchiban: async () => ({ data: [] }), geocode: async () => null, notify: async () => {} }, COMP, [point({})], NOW);
+  });
+
+  it("GET は営業所・監視中と 3 日以内に終わったもの・車両の写しを返す (comp で区切る)", async () => {
+    seedWatch();
+    seedWatch({ vehicle_cd: "3002", status: "ended", ended_at: "2026-12-02T00:00:00.000Z" });
+    seedWatch({ vehicle_cd: "3003", status: "ended", ended_at: "2026-11-01T00:00:00.000Z" });
+    seedWatch({ comp_id: "22222222" });
+    const r = await call("GET");
+    const body = r.body as { depots: unknown[]; watches: { vehicle_cd: string; line: string }[]; vehicles: unknown[]; vehicles_updated_at: string };
+    expect(r.status).toBe(200);
+    expect(body.depots).toHaveLength(8);
+    expect(body.watches.map((w) => w.vehicle_cd)).toEqual(["3001", "3002"]);
+    expect(body.vehicles).toHaveLength(1);
+    expect(body.vehicles_updated_at).toBe(NOW.toISOString());
+  });
+
+  it("GET で写しが無ければ空", async () => {
+    const other = await handleReturnWatchRoute(db, "33333333", "GET", url(), async () => null, NOW);
+    expect(other.body).toMatchObject({ vehicles: [], vehicles_updated_at: null, watches: [] });
+  });
+
+  it("POST で登録し、同じ車両の 2 重登録は 409", async () => {
+    expect(await call("POST", { vehicle_cd: " 3001 ", depot_key: "kitakyushu" })).toEqual({ status: 201, body: { ok: true } });
+    expect(db.rows("SELECT driver_code, depot_key FROM return_watches")).toEqual([{ driver_code: "9001", depot_key: "kitakyushu" }]);
+    expect((await call("POST", { vehicle_cd: "3001", depot_key: "osaka" })).status).toBe(409);
+  });
+
+  it("POST の入力不備", async () => {
+    expect((await call("POST", new Error("bad json"))).status).toBe(400);
+    expect((await call("POST", null)).body).toEqual({ error: "vehicle_cd が必要です" });
+    expect((await call("POST", { vehicle_cd: 1 })).body).toEqual({ error: "vehicle_cd が必要です" });
+    expect((await call("POST", { vehicle_cd: "3001", depot_key: 1 })).status).toBe(400);
+    expect((await call("POST", { vehicle_cd: "9999", depot_key: "osaka" })).status).toBe(404);
+  });
+
+  it("DELETE は監視中の自社の行だけ cancelled にする", async () => {
+    const id = seedWatch();
+    const other = seedWatch({ comp_id: "22222222" });
+    expect((await call("DELETE", undefined, "?id=x")).status).toBe(400);
+    expect((await call("DELETE", undefined, `?id=${other}`)).status).toBe(404);
+    expect(await call("DELETE", undefined, `?id=${id}`)).toEqual({ status: 200, body: { ok: true } });
+    expect(db.rows("SELECT status FROM return_watches WHERE id = ?", id)[0].status).toBe("cancelled");
+  });
+
+  it("他の method は 405", async () => {
+    expect((await call("PUT")).status).toBe(405);
+  });
+});

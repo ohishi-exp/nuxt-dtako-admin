@@ -1,0 +1,551 @@
+/**
+ * 監視対象車両の帰着予定 — 登録・10 分 tick での再計算・帰着の通知・毎朝の一覧。
+ *
+ * 推定そのものは `return-eta.ts`。ここはその周り (D1・一番星・地理院・LINE WORKS) を
+ * **引数で受けて**つなぐ。DO (`dtako-scraper-relay-do.ts`) は deps を作って呼ぶだけにし、
+ * 判断はすべてここに置く (node vitest の 100% gate に載せるため)。
+ *
+ * ## 流れ
+ *
+ * 1. 画面が車両を選んで登録する (`return_watches` に active 1 行、帰着先の営業所つき)。
+ *    車両の一覧は 10 分 tick が D1 に置いた最新の車輌動態 (`return_vehicle_snapshots`)。
+ * 2. 10 分 tick (車輌動態の取り込みと同じ回。**theearth への追加ログインなし**) が、
+ *    active の車両ごとに一番星の行を引き、卸地を座標にし、ETA を出し直して D1 に書く。
+ * 3. 営業所の近くで「運行終了 / 運行外」になったら帰着とみなし、LINE WORKS へ 1 通送って
+ *    status を ended にする。
+ * 4. 毎朝 8:00 (JST) に active の一覧を 1 通送る。日付が変わった ETA は「変更」と書く。
+ *
+ * 宛先は plain 変数 `RETURN_ETA_TARGET` (個人宛て `{"recipient_id":"…"}` を想定。値は
+ * commit しない)。未設定は fail-closed で、送らなかったことをログに出す。
+ */
+import { haversineKm, isValidLatLng } from "./depot-distance";
+import type { LatLng } from "./depot-distance";
+import { plate4OfVehicleCd } from "./etc-card-register";
+import { estimateReturnEta, jstDate, type IchibanTripRow, type ReturnEta } from "./return-eta";
+import type { VehicleStatePoint } from "./theearth-venus-client";
+
+export const RETURN_ETA_TARGET_VAR = "RETURN_ETA_TARGET";
+
+export interface ReturnDepot {
+  key: string;
+  name: string;
+  point: LatLng;
+}
+
+/**
+ * 帰着先の営業所。座標はオーナーから受けた所在地 (公開情報) を国土地理院の住所検索で
+ * 引いたもの (2026-12-04)。番地まで当たらず町名の代表点になったものもあるが、
+ * 帰着の判定半径 ([`DEPOT_ARRIVAL_RADIUS_KM`]) と直線距離の推定には十分。
+ *
+ * `depot-distance.ts` の `DEPOTS` (回送距離の試算用、帯広/釧路) には足さない —
+ * あちらのキーは kyuyo-mcp の tool の引数になっていて、足すと tool の形が変わる。
+ */
+export const RETURN_DEPOTS: readonly ReturnDepot[] = [
+  { key: "honsha", name: "本社営業所", point: { lat: 32.892361, lng: 129.980682 } },
+  { key: "saga", name: "佐賀営業所", point: { lat: 33.264709, lng: 130.207718 } },
+  { key: "morodomi", name: "諸富営業所", point: { lat: 33.23048, lng: 130.373581 } },
+  { key: "hiroshima", name: "広島営業所", point: { lat: 34.420567, lng: 132.710403 } },
+  { key: "osaka", name: "大阪営業所", point: { lat: 34.507977, lng: 135.487686 } },
+  { key: "obihiro", name: "帯広営業所", point: { lat: 43.051834, lng: 143.184235 } },
+  { key: "kitakyushu", name: "北九州営業所", point: { lat: 33.886925, lng: 130.682312 } },
+  { key: "shiga", name: "滋賀中継所", point: { lat: 34.956387, lng: 136.238876 } },
+];
+
+export function findReturnDepot(key: string): ReturnDepot | null {
+  return RETURN_DEPOTS.find((d) => d.key === key) ?? null;
+}
+
+/** 営業所から何 km 以内で止まったら帰着とみなすか。所在地が町名の代表点のものもあるので広めにとる。 */
+export const DEPOT_ARRIVAL_RADIUS_KM = 2;
+/** 帰着とみなす総合状態。走行中に営業所の前を通っただけでは終わらせない。 */
+const ARRIVED_STATES = new Set(["運行終了", "運行外"]);
+
+/** 一番星を引く範囲 (今日の何日前〜何日後)。長距離は卸が 1 週間以上先のことがある。 */
+const ICHIBAN_LOOKBACK_DAYS = 3;
+const ICHIBAN_LOOKAHEAD_DAYS = 21;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// ---------------------------------------------------------------------------
+// 車輌動態
+// ---------------------------------------------------------------------------
+
+/** 画面に出す車両 1 台 (tick が D1 に置く最新の写し)。 */
+export interface VehicleSnapshot {
+  vehicleCd: string;
+  vehicleName: string | null;
+  driverCode: string | null;
+  driverName: string | null;
+  lat: number | null;
+  lng: number | null;
+  allState: string | null;
+  dataDatetime: string | null;
+  address: string | null;
+}
+
+const DRIVER_NAME_RE = /^\((\d+)\)\s*(.*)$/;
+
+/** theearth の乗務員表示 `(1623)花田　和夫` を乗務員CD と氏名に分ける。`(0)` は乗務員なし。 */
+export function parseDriverName(raw: string | null): { code: string | null; name: string | null } {
+  const s = (raw ?? "").trim();
+  const m = DRIVER_NAME_RE.exec(s);
+  if (m === null) return { code: null, name: s === "" ? null : s };
+  const code = m[1] === "0" ? null : m[1];
+  const name = m[2].trim();
+  return { code, name: name === "" ? null : name };
+}
+
+export function toVehicleSnapshots(points: readonly VehicleStatePoint[]): VehicleSnapshot[] {
+  const out: VehicleSnapshot[] = [];
+  for (const p of points) {
+    if (p.vehicleCd === null) continue;
+    const driver = parseDriverName(p.driverName);
+    out.push({
+      vehicleCd: p.vehicleCd,
+      vehicleName: p.vehicleName,
+      driverCode: driver.code,
+      driverName: driver.name,
+      lat: p.latitude,
+      lng: p.longitude,
+      allState: p.allState,
+      dataDatetime: p.dataDatetime,
+      address: p.address,
+    });
+  }
+  return out;
+}
+
+function snapshotPoint(v: VehicleSnapshot): LatLng | null {
+  if (v.lat === null || v.lng === null) return null;
+  const point = { lat: v.lat, lng: v.lng };
+  return isValidLatLng(point) ? point : null;
+}
+
+/** 営業所の近くで運行を終えたか。 */
+export function hasArrived(v: VehicleSnapshot, depot: ReturnDepot): boolean {
+  const point = snapshotPoint(v);
+  if (point === null || v.allState === null || !ARRIVED_STATES.has(v.allState.trim())) return false;
+  const km = haversineKm(point, depot.point);
+  return km !== null && km <= DEPOT_ARRIVAL_RADIUS_KM;
+}
+
+/** theearth の VehicleCD → 一番星の車輌C (ナンバー下 4 桁を 0 埋め 4 桁)。 */
+export function ichibanVehicleCode(vehicleCd: string): string | null {
+  const plate4 = plate4OfVehicleCd(vehicleCd);
+  return plate4 === null ? null : plate4.padStart(4, "0");
+}
+
+// ---------------------------------------------------------------------------
+// 一番星
+// ---------------------------------------------------------------------------
+
+export function ichibanTripsPath(vehicle4: string, now: Date): string {
+  const from = jstDate(new Date(now.getTime() - ICHIBAN_LOOKBACK_DAYS * DAY_MS));
+  const to = jstDate(new Date(now.getTime() + ICHIBAN_LOOKAHEAD_DAYS * DAY_MS));
+  const q = new URLSearchParams({ from, to, vehicle: vehicle4, limit: "500" });
+  return `/api/sales/vehicle-daily?${q.toString()}`;
+}
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+
+/** `/api/sales/vehicle-daily` の応答から推定に使う列だけを取る。`delivery_date` が無い
+ * 旧版の Worker でも null として読む (現在位置からの推定に落ちるだけ)。 */
+export function parseIchibanTrips(body: unknown): IchibanTripRow[] {
+  const data = (body as { data?: unknown } | null)?.data;
+  if (!Array.isArray(data)) throw new Error("一番星の運転日報明細の形が違います (data が配列でない)");
+  return data.map((r: Record<string, unknown>) => ({
+    sale_date: str(r.sale_date),
+    delivery_date: typeof r.delivery_date === "string" && r.delivery_date !== "" ? r.delivery_date : null,
+    customer_code: str(r.customer_code),
+    dest_area_name: str(r.dest_area_name).trim(),
+    item_name: str(r.item_name),
+    request_kind: str(r.request_kind),
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// D1
+// ---------------------------------------------------------------------------
+
+export interface ReturnWatchDb {
+  prepare(sql: string): {
+    bind(...args: unknown[]): {
+      /** D1 は常に `results` を返す (0 件は空配列)。 */
+      all<T>(): Promise<{ results: T[] }>;
+      run(): Promise<unknown>;
+    };
+  };
+}
+
+export interface ReturnWatchRow {
+  id: number;
+  comp_id: string;
+  vehicle_cd: string;
+  vehicle_name: string | null;
+  driver_code: string | null;
+  driver_name: string | null;
+  depot_key: string;
+  status: string;
+  created_at: string;
+  ended_at: string | null;
+  eta_json: string | null;
+  eta_date: string | null;
+  prev_eta_date: string | null;
+  eta_updated_at: string | null;
+}
+
+const WATCH_COLUMNS =
+  "id, comp_id, vehicle_cd, vehicle_name, driver_code, driver_name, depot_key, status, created_at, " +
+  "ended_at, eta_json, eta_date, prev_eta_date, eta_updated_at";
+
+export async function listActiveWatches(db: ReturnWatchDb, compId: string): Promise<ReturnWatchRow[]> {
+  const res = await db
+    .prepare(`SELECT ${WATCH_COLUMNS} FROM return_watches WHERE comp_id = ? AND status = 'active' ORDER BY id`)
+    .bind(compId)
+    .all<ReturnWatchRow>();
+  return res.results;
+}
+
+/** 画面の一覧: active と、`sinceIso` 以降に終わったもの。 */
+export async function listWatchesForView(
+  db: ReturnWatchDb,
+  compId: string,
+  sinceIso: string,
+): Promise<ReturnWatchRow[]> {
+  const res = await db
+    .prepare(
+      `SELECT ${WATCH_COLUMNS} FROM return_watches WHERE comp_id = ? ` +
+        "AND (status = 'active' OR (status = 'ended' AND ended_at >= ?)) ORDER BY status, id",
+    )
+    .bind(compId, sinceIso)
+    .all<ReturnWatchRow>();
+  return res.results;
+}
+
+export async function saveVehicleSnapshot(
+  db: ReturnWatchDb,
+  compId: string,
+  vehicles: readonly VehicleSnapshot[],
+  now: Date,
+): Promise<void> {
+  await db
+    .prepare(
+      "INSERT INTO return_vehicle_snapshots (comp_id, vehicles_json, updated_at) VALUES (?, ?, ?) " +
+        "ON CONFLICT (comp_id) DO UPDATE SET vehicles_json = excluded.vehicles_json, updated_at = excluded.updated_at",
+    )
+    .bind(compId, JSON.stringify(vehicles), now.toISOString())
+    .run();
+}
+
+export async function loadVehicleSnapshot(
+  db: ReturnWatchDb,
+  compId: string,
+): Promise<{ vehicles: VehicleSnapshot[]; updatedAt: string | null }> {
+  const res = await db
+    .prepare("SELECT vehicles_json, updated_at FROM return_vehicle_snapshots WHERE comp_id = ?")
+    .bind(compId)
+    .all<{ vehicles_json: string; updated_at: string }>();
+  const row = res.results[0];
+  if (!row) return { vehicles: [], updatedAt: null };
+  return { vehicles: JSON.parse(row.vehicles_json) as VehicleSnapshot[], updatedAt: row.updated_at };
+}
+
+async function loadAreaPoints(db: ReturnWatchDb, names: readonly string[]): Promise<Map<string, LatLng | null>> {
+  const out = new Map<string, LatLng | null>();
+  if (names.length === 0) return out;
+  const res = await db
+    .prepare(`SELECT area_name, lat, lng FROM return_area_points WHERE area_name IN (${names.map(() => "?").join(", ")})`)
+    .bind(...names)
+    .all<{ area_name: string; lat: number | null; lng: number | null }>();
+  for (const r of res.results) {
+    // lat と lng は saveAreaPoint が必ず対で書く (引けなかった地域は両方 NULL)。
+    out.set(r.area_name, r.lat === null ? null : { lat: r.lat, lng: r.lng as number });
+  }
+  return out;
+}
+
+async function saveAreaPoint(db: ReturnWatchDb, name: string, point: LatLng | null, now: Date): Promise<void> {
+  await db
+    .prepare(
+      "INSERT INTO return_area_points (area_name, lat, lng, fetched_at) VALUES (?, ?, ?, ?) " +
+        "ON CONFLICT (area_name) DO UPDATE SET lat = excluded.lat, lng = excluded.lng, fetched_at = excluded.fetched_at",
+    )
+    .bind(name, point?.lat ?? null, point?.lng ?? null, now.toISOString())
+    .run();
+}
+
+async function saveEta(db: ReturnWatchDb, row: ReturnWatchRow, eta: ReturnEta, now: Date): Promise<void> {
+  const changed = row.eta_date !== null && eta.etaDate !== null && row.eta_date !== eta.etaDate;
+  await db
+    .prepare(
+      "UPDATE return_watches SET eta_json = ?, eta_date = ?, prev_eta_date = ?, eta_updated_at = ? " +
+        "WHERE id = ? AND status = 'active'",
+    )
+    .bind(JSON.stringify(eta), eta.etaDate, changed ? row.eta_date : row.prev_eta_date, now.toISOString(), row.id)
+    .run();
+}
+
+async function endWatch(db: ReturnWatchDb, id: number, status: "ended" | "cancelled", now: Date): Promise<void> {
+  await db
+    .prepare("UPDATE return_watches SET status = ?, ended_at = ? WHERE id = ? AND status = 'active'")
+    .bind(status, now.toISOString(), id)
+    .run();
+}
+
+// ---------------------------------------------------------------------------
+// 文面
+// ---------------------------------------------------------------------------
+
+function jstMinute(iso: string): string {
+  const d = new Date(Date.parse(iso) + 9 * 60 * 60 * 1000).toISOString();
+  return `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))} ${d.slice(11, 16)}`;
+}
+
+function mdOf(date: string): string {
+  return `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`;
+}
+
+function whoOf(row: ReturnWatchRow): string {
+  return [row.vehicle_name ?? row.vehicle_cd, row.driver_name].filter((v) => v).join(" ");
+}
+
+export function buildArrivedMessage(row: ReturnWatchRow, depot: ReturnDepot, v: VehicleSnapshot, now: Date): string {
+  return `【帰着】${whoOf(row)} が${depot.name}に戻りました (${v.allState}, ${jstMinute(now.toISOString())} 確認)`;
+}
+
+function parseEta(row: ReturnWatchRow): ReturnEta | null {
+  if (row.eta_json === null) return null;
+  try {
+    return JSON.parse(row.eta_json) as ReturnEta;
+  } catch {
+    return null;
+  }
+}
+
+/** 一覧の 1 行。 */
+export function describeWatchLine(row: ReturnWatchRow): string {
+  const depot = findReturnDepot(row.depot_key);
+  const head = `${depot?.name ?? row.depot_key} ← ${whoOf(row)}`;
+  const eta = parseEta(row);
+  if (eta === null || eta.eta === null) return `${head}: 推定できません (位置も卸地も不明)`;
+  const parts = [`${head}: ${jstMinute(eta.eta)} 頃`];
+  if (eta.basis === "last_delivery" && eta.lastDelivery) {
+    parts.push(`(${mdOf(eta.lastDelivery.date)} ${eta.lastDelivery.area} 卸し後)`);
+  } else {
+    parts.push("(現在地から)");
+  }
+  if (eta.plannedReturnDate !== null) {
+    const gap = eta.mismatchDays ? ` / ${eta.mismatchDays > 0 ? "+" : ""}${eta.mismatchDays}日ずれ` : "";
+    parts.push(`[帰庫予定 ${mdOf(eta.plannedReturnDate)}${gap}]`);
+  }
+  if (row.prev_eta_date !== null && row.prev_eta_date !== row.eta_date) {
+    parts.push(`※変更 ${mdOf(row.prev_eta_date)}→${mdOf(row.eta_date as string)}`);
+  }
+  return parts.join(" ");
+}
+
+export function buildDailyMessage(rows: readonly ReturnWatchRow[], now: Date): string {
+  const title = `【帰着予定】${mdOf(jstDate(now))} 朝 (${rows.length} 台)`;
+  if (rows.length === 0) return `${title}\n監視中の車両はありません`;
+  return [title, ...rows.map(describeWatchLine)].join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// 10 分 tick
+// ---------------------------------------------------------------------------
+
+export interface RefreshDeps {
+  db: ReturnWatchDb;
+  /** 一番星 Worker の path (`/api/...`) を GET して JSON を返す。 */
+  fetchIchiban(path: string): Promise<unknown>;
+  geocode(area: string): Promise<LatLng | null>;
+  /** 帰着の通知。宛先未設定などで送れなければ投げてよい (ここで捕まえて記録する)。 */
+  notify(text: string): Promise<void>;
+}
+
+export interface RefreshResult {
+  watched: number;
+  updated: number;
+  arrived: number;
+  missing: number;
+  errors: string[];
+}
+
+/**
+ * tick 1 回ぶん。**投げない** — 車輌動態の取り込みの後ろで呼ばれるので、ここの失敗で
+ * 取り込みの結末を変えない。失敗は `errors` に入れて返す。
+ */
+export async function refreshReturnWatches(
+  deps: RefreshDeps,
+  compId: string,
+  points: readonly VehicleStatePoint[],
+  now: Date,
+): Promise<RefreshResult> {
+  const result: RefreshResult = { watched: 0, updated: 0, arrived: 0, missing: 0, errors: [] };
+  const vehicles = toVehicleSnapshots(points);
+  try {
+    await saveVehicleSnapshot(deps.db, compId, vehicles, now);
+    const watches = await listActiveWatches(deps.db, compId);
+    result.watched = watches.length;
+    const byCd = new Map(vehicles.map((v) => [v.vehicleCd, v]));
+    for (const row of watches) {
+      await refreshOne(deps, row, byCd.get(row.vehicle_cd) ?? null, now, result);
+    }
+  } catch (err) {
+    result.errors.push(`return_watches: ${describe(err)}`);
+  }
+  return result;
+}
+
+async function refreshOne(
+  deps: RefreshDeps,
+  row: ReturnWatchRow,
+  vehicle: VehicleSnapshot | null,
+  now: Date,
+  result: RefreshResult,
+): Promise<void> {
+  const depot = findReturnDepot(row.depot_key);
+  if (depot === null) {
+    result.errors.push(`#${row.id}: 営業所 ${row.depot_key} が RETURN_DEPOTS にありません`);
+    return;
+  }
+  if (vehicle === null) {
+    result.missing += 1;
+  } else if (hasArrived(vehicle, depot)) {
+    await endWatch(deps.db, row.id, "ended", now);
+    result.arrived += 1;
+    try {
+      await deps.notify(buildArrivedMessage(row, depot, vehicle, now));
+    } catch (err) {
+      result.errors.push(`#${row.id} 帰着の通知: ${describe(err)}`);
+    }
+    return;
+  }
+
+  let trips: IchibanTripRow[] = [];
+  const vehicle4 = ichibanVehicleCode(row.vehicle_cd);
+  if (vehicle4 !== null) {
+    try {
+      trips = parseIchibanTrips(await deps.fetchIchiban(ichibanTripsPath(vehicle4, now)));
+    } catch (err) {
+      result.errors.push(`#${row.id} 一番星: ${describe(err)}`);
+    }
+  }
+  const areaPoints = await resolveAreaPoints(deps, trips, now);
+  const eta = estimateReturnEta({
+    now,
+    depot: depot.point,
+    position: vehicle ? snapshotPoint(vehicle) : null,
+    rows: trips,
+    areaPoints,
+  });
+  await saveEta(deps.db, row, eta, now);
+  result.updated += 1;
+}
+
+/** 推定が使う卸地 (今日以降の行) の座標。D1 に無いものだけ地理院に聞いて覚える。 */
+async function resolveAreaPoints(
+  deps: RefreshDeps,
+  trips: readonly IchibanTripRow[],
+  now: Date,
+): Promise<Map<string, LatLng | null>> {
+  const today = jstDate(now);
+  const names = [
+    ...new Set(
+      trips
+        .filter((t) => t.delivery_date !== null && t.delivery_date >= today && t.dest_area_name !== "")
+        .map((t) => t.dest_area_name),
+    ),
+  ];
+  const points = await loadAreaPoints(deps.db, names);
+  for (const name of names) {
+    if (points.has(name)) continue;
+    const point = await deps.geocode(name);
+    await saveAreaPoint(deps.db, name, point, now);
+    points.set(name, point);
+  }
+  return points;
+}
+
+function describe(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+// ---------------------------------------------------------------------------
+// 画面の口 (/restraint-api/return-watch)
+// ---------------------------------------------------------------------------
+
+export interface RouteResult {
+  status: number;
+  body: unknown;
+}
+
+/** 画面の一覧に終わったものを何日ぶん残すか。 */
+const ENDED_VISIBLE_DAYS = 3;
+
+/**
+ * `GET` 一覧 / `POST` 登録 / `DELETE ?id=` 解除。`compId` は viewer 認可で決まった値
+ * (`record.compId`) だけを渡すこと — 画面から来た comp は使わない。
+ */
+export async function handleReturnWatchRoute(
+  db: ReturnWatchDb,
+  compId: string,
+  method: string,
+  url: URL,
+  readBody: () => Promise<unknown>,
+  now: Date,
+): Promise<RouteResult> {
+  if (method === "GET") {
+    const since = new Date(now.getTime() - ENDED_VISIBLE_DAYS * DAY_MS).toISOString();
+    const [watches, snapshot] = await Promise.all([
+      listWatchesForView(db, compId, since),
+      loadVehicleSnapshot(db, compId),
+    ]);
+    return {
+      status: 200,
+      body: {
+        depots: RETURN_DEPOTS.map(({ key, name }) => ({ key, name })),
+        watches: watches.map((w) => ({ ...w, eta: parseEta(w), line: describeWatchLine(w) })),
+        vehicles: snapshot.vehicles,
+        vehicles_updated_at: snapshot.updatedAt,
+      },
+    };
+  }
+  if (method === "POST") {
+    let body: { vehicle_cd?: unknown; depot_key?: unknown };
+    try {
+      body = ((await readBody()) ?? {}) as typeof body;
+    } catch {
+      return { status: 400, body: { error: "JSON の本文が必要です" } };
+    }
+    const vehicleCd = typeof body.vehicle_cd === "string" ? body.vehicle_cd.trim() : "";
+    const depotKey = typeof body.depot_key === "string" ? body.depot_key : "";
+    if (vehicleCd === "") return { status: 400, body: { error: "vehicle_cd が必要です" } };
+    if (findReturnDepot(depotKey) === null) return { status: 400, body: { error: "depot_key が営業所の一覧にありません" } };
+    const { vehicles } = await loadVehicleSnapshot(db, compId);
+    const vehicle = vehicles.find((v) => v.vehicleCd === vehicleCd);
+    if (!vehicle) return { status: 404, body: { error: "その車両は最新の車輌動態にありません" } };
+    const active = await listActiveWatches(db, compId);
+    if (active.some((w) => w.vehicle_cd === vehicleCd)) {
+      return { status: 409, body: { error: "その車両は既に監視中です" } };
+    }
+    await db
+      .prepare(
+        "INSERT INTO return_watches (comp_id, vehicle_cd, vehicle_name, driver_code, driver_name, depot_key, status, created_at) " +
+          "VALUES (?, ?, ?, ?, ?, ?, 'active', ?)",
+      )
+      .bind(compId, vehicleCd, vehicle.vehicleName, vehicle.driverCode, vehicle.driverName, depotKey, now.toISOString())
+      .run();
+    return { status: 201, body: { ok: true } };
+  }
+  if (method === "DELETE") {
+    const id = Number(url.searchParams.get("id"));
+    if (!Number.isSafeInteger(id) || id <= 0) return { status: 400, body: { error: "id (正の整数) が必要です" } };
+    const active = await listActiveWatches(db, compId);
+    if (!active.some((w) => w.id === id)) return { status: 404, body: { error: "監視中の行が見つかりません" } };
+    await endWatch(db, id, "cancelled", now);
+    return { status: 200, body: { ok: true } };
+  }
+  return { status: 405, body: { error: "method not allowed" } };
+}

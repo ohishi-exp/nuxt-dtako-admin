@@ -882,6 +882,7 @@ function vehicleStateRaw(overrides: Record<string, unknown> = {}): Record<string
     Revo: 670,
     GPSDirection: 135,
     CurrentWorkName: "走行",
+    AllState: "運転",
     VehicleCD: 2131,
     VehicleName: "長崎800か2131",
     ...overrides,
@@ -905,6 +906,7 @@ describe("getVehicleStates", () => {
       revo: 670,
       direction: 135,
       currentWorkName: "走行",
+      allState: "運転",
       address: null,
     });
     expect(vehicles[0]!.latitude).toBeCloseTo(32 + 53.5438 / 60, 5);
