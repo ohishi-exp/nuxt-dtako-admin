@@ -394,10 +394,10 @@ function parseEta(row: ReturnWatchRow): ReturnEta | null {
   }
 }
 
-/** 一覧の 1 行。 */
-export function describeWatchLine(row: ReturnWatchRow): string {
+/** 一覧の 1 行。`withDepot` が false なら頭の「営業所 ←」を省く (営業所ごとの見出しの下に並べるとき)。 */
+export function describeWatchLine(row: ReturnWatchRow, withDepot = true): string {
   const depot = findReturnDepot(row.depot_key);
-  const head = `${depot?.name ?? row.depot_key} ← ${whoOf(row)}`;
+  const head = withDepot ? `${depot?.name ?? row.depot_key} ← ${whoOf(row)}` : whoOf(row);
   const eta = parseEta(row);
   if (eta === null || eta.eta === null) return `${head}: 推定できません (位置も卸地も不明)`;
   const parts = [`${head}: ${jstMinute(eta.eta)} 頃`];
@@ -428,10 +428,41 @@ export function describeWatchLine(row: ReturnWatchRow): string {
   return parts.join(" ");
 }
 
+/** 営業所の並び順 (`RETURN_DEPOTS` の順。一覧に無いキーは最後)。 */
+function depotOrder(key: string): number {
+  const i = RETURN_DEPOTS.findIndex((d) => d.key === key);
+  return i === -1 ? RETURN_DEPOTS.length : i;
+}
+
+/** 帰着予定の早い順。推定できないものは最後。 */
+function etaOrder(row: ReturnWatchRow): number {
+  const eta = parseEta(row)?.eta;
+  return eta ? Date.parse(eta) : Number.POSITIVE_INFINITY;
+}
+
+/**
+ * 毎朝の一覧 (と「今すぐ送る」)。**営業所ごとにまとめ**、見出しの下に帰着予定の早い順で並べる
+ * (オーナー指示 2026-12-05)。
+ */
 export function buildDailyMessage(rows: readonly ReturnWatchRow[], now: Date): string {
   const title = `【帰着予定】${mdOf(jstDate(now))} 朝 (${rows.length} 台)`;
   if (rows.length === 0) return `${title}\n監視中の車両はありません`;
-  return [title, ...rows.map(describeWatchLine)].join("\n");
+  const groups = new Map<string, ReturnWatchRow[]>();
+  const sorted = [...rows].sort(
+    (a, b) => depotOrder(a.depot_key) - depotOrder(b.depot_key) || etaOrder(a) - etaOrder(b) || a.id - b.id,
+  );
+  for (const row of sorted) {
+    const group = groups.get(row.depot_key) ?? [];
+    group.push(row);
+    groups.set(row.depot_key, group);
+  }
+  const blocks = [...groups].map(([key, group]) =>
+    [
+      `■ ${findReturnDepot(key)?.name ?? key} (${group.length} 台)`,
+      ...group.map((row) => `・${describeWatchLine(row, false)}`),
+    ].join("\n"),
+  );
+  return [title, ...blocks].join("\n\n");
 }
 
 // ---------------------------------------------------------------------------

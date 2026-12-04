@@ -212,9 +212,42 @@ describe("文面", () => {
     expect(describeWatchLine(watchRow({ eta_json: eta({ stockRestDates: [] }) }))).not.toContain("積置休み");
   });
 
+  it("日次の一覧は営業所ごとにまとめ、営業所の並び・帰着予定の早い順 (推定なしは最後) に並べる", () => {
+    const at = (iso: string) => eta({ eta: iso });
+    const msg = buildDailyMessage(
+      [
+        watchRow({ id: 1, vehicle_name: "K-遅", eta_json: at("2026-12-06T03:00:00.000Z") }),
+        watchRow({ id: 2, vehicle_name: "O-推定なし", depot_key: "osaka", eta_json: null }),
+        watchRow({ id: 3, vehicle_name: "O-早", depot_key: "osaka", eta_json: at("2026-12-05T03:00:00.000Z") }),
+        watchRow({ id: 4, vehicle_name: "X-未知", depot_key: "nowhere", eta_json: null }),
+        watchRow({ id: 5, vehicle_name: "K-早", eta_json: at("2026-12-05T03:00:00.000Z") }),
+        watchRow({ id: 6, vehicle_name: "O-推定なし2", depot_key: "osaka", eta_json: null }),
+      ],
+      NOW,
+    );
+    const lines = msg.split("\n").map((l) => l.replace(/ 架空　太郎.*$/, ""));
+    expect(lines).toEqual([
+      "【帰着予定】12/4 朝 (6 台)",
+      "",
+      "■ 大阪営業所 (3 台)",
+      "・O-早",
+      "・O-推定なし",
+      "・O-推定なし2",
+      "",
+      "■ 北九州営業所 (2 台)",
+      "・K-早",
+      "・K-遅",
+      "",
+      "■ nowhere (1 台)",
+      "・X-未知",
+    ]);
+  });
+
   it("日次の一覧と帰着", () => {
     expect(buildDailyMessage([], NOW)).toBe("【帰着予定】12/4 朝 (0 台)\n監視中の車両はありません");
-    expect(buildDailyMessage([watchRow({ eta_json: eta({}) })], NOW).split("\n")).toHaveLength(2);
+    expect(buildDailyMessage([watchRow({ eta_json: eta({}) })], NOW)).toBe(
+      "【帰着予定】12/4 朝 (1 台)\n\n■ 北九州営業所 (1 台)\n・架空100か3001 架空　太郎: 12/5 12:30 頃 (現在地から)",
+    );
     expect(buildArrivedMessage(watchRow(), KITA, snap({ allState: "運行終了" }), NOW)).toBe(
       "【帰着】架空100か3001 架空　太郎 が北九州営業所に戻りました (運行終了, 12/4 10:00 確認)",
     );
