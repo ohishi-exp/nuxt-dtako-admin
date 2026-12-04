@@ -9,7 +9,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getKushiroBranchEstimateTool } from "../src/mcp/tools";
 import { createMockR2 } from "./helpers/mock-r2";
-import { DEPOTS } from "../src/depot-distance";
+import { DEPOTS } from "../../dtako-scraper-relay/src/depot-distance";
 import type { Env } from "../src/env";
 import rawOperations from "../../../tests/fixtures/kushiro-loading/doto-operations-2026-07.json";
 import measured from "../../../tests/fixtures/kushiro-loading/doto-measured-2026-07.json";

@@ -29,8 +29,8 @@
  * 実測は較正用に別フィールドで持ち回り、`推定 ÷ 実測` の比 (`estimateRatio`) で
  * 「直線がどれだけ短く出るか」を見る。**実測 − 推定 を営業所の差として読まない。**
  */
-import { DEPOTS, haversineKm } from "./depot-distance";
-import type { DepotKey, LatLng } from "./depot-distance";
+import { DEPOTS, haversineKm } from "../../dtako-scraper-relay/src/depot-distance";
+import type { DepotKey, LatLng } from "../../dtako-scraper-relay/src/depot-distance";
 import { routePlace } from "./route-place";
 
 /** 1 時間の秒数。 */
