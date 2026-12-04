@@ -12,7 +12,9 @@
  * 2. 10 分 tick (車輌動態の取り込みと同じ回。**theearth への追加ログインなし**) が、
  *    active の車両ごとに一番星の行を引き、卸地を座標にし、ETA を出し直して D1 に書く。
  * 3. 営業所の近くで「運行終了 / 運行外」になったら帰着とみなし、LINE WORKS へ 1 通送って
- *    status を ended にする。
+ *    status を ended にする。**ただし卸していない荷を積んだままなら「途中で寄った」**
+ *    (土日を営業所で過ごす等) として 1 通だけ送り、監視を続ける。営業所を離れたらまた
+ *    帰着を待つ (2026-12-05、積んだまま大阪に寄った 2 台を帰着として終わらせていた)。
  * 4. 毎朝 8:00 (JST) に active の一覧を 1 通送る。日付が変わった ETA は「変更」と書く。
  *
  * 宛先は plain 変数 `RETURN_ETA_TARGET` (個人宛て `{"recipient_id":"…"}` を想定。値は
@@ -21,7 +23,16 @@
 import { haversineKm, isValidLatLng } from "./depot-distance";
 import type { LatLng } from "./depot-distance";
 import { plate4OfVehicleCd } from "./etc-card-register";
-import { estimateReturnEta, jstDate, type IchibanTripRow, type ReturnEta } from "./return-eta";
+import {
+  estimateReturnEta,
+  findCargoOnBoard,
+  isWeekend,
+  jstDate,
+  selectOwnRows,
+  type IchibanTripRow,
+  type ReturnEta,
+  type StopoverReason,
+} from "./return-eta";
 import type { VehicleStatePoint } from "./theearth-venus-client";
 
 export const RETURN_ETA_TARGET_VAR = "RETURN_ETA_TARGET";
@@ -172,6 +183,8 @@ export function parseIchibanTrips(body: unknown): IchibanTripRow[] {
     dest_area_name: str(r.dest_area_name).trim(),
     item_name: str(r.item_name),
     request_kind: str(r.request_kind),
+    driver_code: str(r.driver_code),
+    vehicle_branch: str(r.vehicle_branch),
   }));
 }
 
@@ -206,11 +219,13 @@ export interface ReturnWatchRow {
   eta_updated_at: string | null;
   /** 営業所の外で初めて見えた時刻。これが入るまでは帰着とみなさない (登録時に営業所にいた車両を即終わらせない)。 */
   departed_at: string | null;
+  /** 荷を積んだまま営業所に寄って停まっている間だけ入る (寄ったと見えた時刻)。離れたら消す。 */
+  stopover_at: string | null;
 }
 
 const WATCH_COLUMNS =
   "id, comp_id, vehicle_cd, vehicle_name, driver_code, driver_name, depot_key, status, created_at, " +
-  "ended_at, eta_json, eta_date, prev_eta_date, eta_updated_at, departed_at";
+  "ended_at, eta_json, eta_date, prev_eta_date, eta_updated_at, departed_at, stopover_at";
 
 export async function listActiveWatches(db: ReturnWatchDb, compId: string): Promise<ReturnWatchRow[]> {
   const res = await db
@@ -306,6 +321,13 @@ async function markDeparted(db: ReturnWatchDb, id: number, now: Date): Promise<v
     .run();
 }
 
+async function setStopover(db: ReturnWatchDb, id: number, at: Date | null): Promise<void> {
+  await db
+    .prepare("UPDATE return_watches SET stopover_at = ? WHERE id = ?")
+    .bind(at === null ? null : at.toISOString(), id)
+    .run();
+}
+
 async function endWatch(db: ReturnWatchDb, id: number, status: "ended" | "cancelled", now: Date): Promise<void> {
   await db
     .prepare("UPDATE return_watches SET status = ?, ended_at = ? WHERE id = ? AND status = 'active'")
@@ -334,6 +356,35 @@ export function buildArrivedMessage(row: ReturnWatchRow, depot: ReturnDepot, v: 
   return `【帰着】${whoOf(row)} が${depot.name}に戻りました (${v.allState}, ${jstMinute(now.toISOString())} 確認)`;
 }
 
+/** 積んだまま寄った通知。土日をはさむならそう書く。 */
+export function buildStopoverMessage(
+  row: ReturnWatchRow,
+  depot: ReturnDepot,
+  v: VehicleSnapshot,
+  cargo: IchibanTripRow,
+  now: Date,
+): string {
+  const date = cargo.delivery_date as string;
+  const weekend = hasWeekendBetween(jstDate(now), date) ? "土日をはさんで " : "";
+  return (
+    `【途中で寄った】${whoOf(row)} が${depot.name}に寄りました (${v.allState}, ${jstMinute(now.toISOString())} 確認)。` +
+    `${weekend}${mdOf(date)} ${cargo.dest_area_name || "卸地不明"} 卸しの荷が残っているので監視を続けます`
+  );
+}
+
+function hasWeekendBetween(from: string, toExclusive: string): boolean {
+  for (let t = Date.parse(`${from}T00:00:00Z`); t < Date.parse(`${toExclusive}T00:00:00Z`); t += DAY_MS) {
+    if (isWeekend(new Date(t).toISOString().slice(0, 10))) return true;
+  }
+  return false;
+}
+
+const STOPOVER_REASON_LABEL: Record<StopoverReason, string> = {
+  weekend: "土日",
+  slack: "日程に余裕",
+  stock_rest: "積置休み",
+};
+
 function parseEta(row: ReturnWatchRow): ReturnEta | null {
   if (row.eta_json === null) return null;
   try {
@@ -354,6 +405,18 @@ export function describeWatchLine(row: ReturnWatchRow): string {
     parts.push(`(${mdOf(eta.lastDelivery.date)} ${eta.lastDelivery.area} 卸し後)`);
   } else {
     parts.push("(現在地から)");
+  }
+  if (row.stopover_at !== null) {
+    parts.push(`[${depot?.name ?? row.depot_key}に途中で寄っています ${jstMinute(row.stopover_at)}〜]`);
+  } else if (eta.stopover) {
+    const s = eta.stopover;
+    parts.push(
+      `[途中 ${jstMinute(s.depotEta)} 頃 ${depot?.name ?? row.depot_key}に寄る見込み (${STOPOVER_REASON_LABEL[s.reason]}、` +
+        `${mdOf(s.nextDelivery.date)} ${s.nextDelivery.area} 卸しの前)]`,
+    );
+  }
+  if (eta.stockRestDates && eta.stockRestDates.length > 0) {
+    parts.push(`[積置休み ${eta.stockRestDates.map(mdOf).join(",")}]`);
   }
   if (eta.plannedReturnDate !== null) {
     const gap = eta.mismatchDays ? ` / ${eta.mismatchDays > 0 ? "+" : ""}${eta.mismatchDays}日ずれ` : "";
@@ -388,6 +451,8 @@ export interface RefreshResult {
   watched: number;
   updated: number;
   arrived: number;
+  /** 荷を積んだまま営業所に寄ったと新たに見えた台数。 */
+  stopovers: number;
   missing: number;
   errors: string[];
 }
@@ -402,7 +467,7 @@ export async function refreshReturnWatches(
   points: readonly VehicleStatePoint[],
   now: Date,
 ): Promise<RefreshResult> {
-  const result: RefreshResult = { watched: 0, updated: 0, arrived: 0, missing: 0, errors: [] };
+  const result: RefreshResult = { watched: 0, updated: 0, arrived: 0, stopovers: 0, missing: 0, errors: [] };
   const vehicles = toVehicleSnapshots(points);
   try {
     await saveVehicleSnapshot(deps.db, compId, vehicles, now);
@@ -430,34 +495,59 @@ async function refreshOne(
     result.errors.push(`#${row.id}: 営業所 ${row.depot_key} が RETURN_DEPOTS にありません`);
     return;
   }
+
+  // 帰着か途中で寄ったかを荷で決めるので、一番星は帰着の判定より先に引く。
+  let trips: IchibanTripRow[] = [];
+  let tripsFailed = false;
+  const vehicle4 = ichibanVehicleCode(row.vehicle_cd);
+  if (vehicle4 !== null) {
+    try {
+      trips = selectOwnRows(parseIchibanTrips(await deps.fetchIchiban(ichibanTripsPath(vehicle4, now))), row.driver_code);
+    } catch (err) {
+      tripsFailed = true;
+      result.errors.push(`#${row.id} 一番星: ${describe(err)}`);
+    }
+  }
+
+  let stoppedAtDepot = row.stopover_at !== null;
   if (vehicle === null) {
     result.missing += 1;
   } else if (row.departed_at === null) {
     if (isAwayFromDepot(vehicle, depot)) await markDeparted(deps.db, row.id, now);
   } else if (hasArrived(vehicle, depot)) {
-    await endWatch(deps.db, row.id, "ended", now);
-    result.arrived += 1;
-    try {
-      await deps.notify(buildArrivedMessage(row, depot, vehicle, now));
-    } catch (err) {
-      result.errors.push(`#${row.id} 帰着の通知: ${describe(err)}`);
+    const cargo = findCargoOnBoard(trips, now);
+    if (cargo !== null) {
+      if (row.stopover_at === null) {
+        await setStopover(deps.db, row.id, now);
+        stoppedAtDepot = true;
+        result.stopovers += 1;
+        try {
+          await deps.notify(buildStopoverMessage(row, depot, vehicle, cargo, now));
+        } catch (err) {
+          result.errors.push(`#${row.id} 途中で寄った通知: ${describe(err)}`);
+        }
+      }
+    } else if (!tripsFailed) {
+      // 一番星が引けなかった回は荷が分からないので終わらせない (次の tick で決める)。
+      await endWatch(deps.db, row.id, "ended", now);
+      result.arrived += 1;
+      try {
+        await deps.notify(buildArrivedMessage(row, depot, vehicle, now));
+      } catch (err) {
+        result.errors.push(`#${row.id} 帰着の通知: ${describe(err)}`);
+      }
+      return;
     }
-    return;
+  } else if (row.stopover_at !== null && isAwayFromDepot(vehicle, depot)) {
+    await setStopover(deps.db, row.id, null);
+    stoppedAtDepot = false;
   }
 
-  let trips: IchibanTripRow[] = [];
-  const vehicle4 = ichibanVehicleCode(row.vehicle_cd);
-  if (vehicle4 !== null) {
-    try {
-      trips = parseIchibanTrips(await deps.fetchIchiban(ichibanTripsPath(vehicle4, now)));
-    } catch (err) {
-      result.errors.push(`#${row.id} 一番星: ${describe(err)}`);
-    }
-  }
   const areaPoints = await resolveAreaPoints(deps, trips, now);
   const eta = estimateReturnEta({
     now,
     depot: depot.point,
+    stoppedAtDepot,
     position: vehicle ? snapshotPoint(vehicle) : null,
     rows: trips,
     areaPoints,
