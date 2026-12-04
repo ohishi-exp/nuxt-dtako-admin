@@ -638,6 +638,8 @@ export interface VehicleStatePoint {
   direction: number | null;
   /** 現在作業名 (現在地一覧のみ、履歴では null)。 */
   currentWorkName: string | null;
+  /** 総合状態 (`AllState`: 運転 / 休息 / 運行終了 / 運行外 …)。帰着の判定 (`return-watch.ts`) が使う。 */
+  allState: string | null;
   /** 住所 (`AddressDispP` と、違えば `AddressDispC` を空白でつなぐ。現在地一覧のみ)。 */
   address: string | null;
 }
@@ -646,7 +648,9 @@ const VS_SPEED_CANDIDATES = ["Speed"] as const;
 const VS_REVO_CANDIDATES = ["Revo"] as const;
 const VS_DIRECTION_CANDIDATES = ["GPSDirection"] as const;
 
-function mapVehicleStateRow(raw: Record<string, unknown>): VehicleStatePoint {
+/** 生レコード 1 件を射影する。10 分 tick が取り込み用の生レコードから監視対象だけを
+ * 射影するために export している (theearth をもう 1 回叩かない)。 */
+export function mapVehicleStateRow(raw: Record<string, unknown>): VehicleStatePoint {
   return {
     vehicleCd: pickStringField(raw, DVR_VEHICLE_CD_CANDIDATES),
     vehicleName: pickStringField(raw, DVR_VEHICLE_NAME_CANDIDATES),
@@ -660,6 +664,7 @@ function mapVehicleStateRow(raw: Record<string, unknown>): VehicleStatePoint {
     revo: pickNumberField(raw, VS_REVO_CANDIDATES),
     direction: pickNumberField(raw, VS_DIRECTION_CANDIDATES),
     currentWorkName: pickStringField(raw, ["CurrentWorkName"]),
+    allState: pickStringField(raw, ["AllState"]),
     address: joinAddress(pickStringField(raw, ["AddressDispP"]), pickStringField(raw, ["AddressDispC"])),
   };
 }

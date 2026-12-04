@@ -12,6 +12,7 @@ import {
   ETC_CRON,
   NETPRINT_CRON,
   ICHIBAN_MAKECSV_CRON,
+  RETURN_ETA_DAILY_CRON,
   ichibanMakecsvMonths,
   RESTRAINT_SYNC_CRON,
   currentYmJst,
@@ -612,6 +613,21 @@ describe('runScheduledCron: 一番星突合の CSV 書き出し', () => {
   it('Error でない throw も文字列で残す', async () => {
     const results = await runScheduledCron(ICHIBAN_MAKECSV_CRON, { kintaiCompId: '27324455' }, async () => { throw 'x' }, new Date('2026-11-20T20:00:00Z'))
     expect(results).toEqual([expect.objectContaining({ target: '2026-11', ok: false, detail: 'x' })])
+  })
+})
+
+describe('runScheduledCron: 帰着予定の日次一覧', () => {
+  it('JST 8:00 の式で、VEHICLE_STATE_TARGETS の会社ごとに DO を叩く', async () => {
+    expect(RETURN_ETA_DAILY_CRON).toBe('0 23 * * *')
+    const calls: { doKey: string; path: string; body: Record<string, string> }[] = []
+    const results = await runScheduledCron(RETURN_ETA_DAILY_CRON, { vehicleStateTargetsRaw: '[{"comp_id":"27324455"}]' }, okDoCall(calls), new Date())
+    expect(calls).toEqual([{ doKey: 'scraper-comp-27324455', path: '/cron/return-eta-daily', body: { comp_id: '27324455' } }])
+    expect(results).toEqual([expect.objectContaining({ kind: 'return-eta-daily', target: '27324455', ok: true })])
+  })
+
+  it('VEHICLE_STATE_TARGETS 未設定は skip', async () => {
+    const results = await runScheduledCron(RETURN_ETA_DAILY_CRON, {}, okDoCall([]), new Date())
+    expect(results).toEqual([{ kind: 'return-eta-daily', target: '*', ok: true, detail: 'VEHICLE_STATE_TARGETS 未設定のため skip' }])
   })
 })
 

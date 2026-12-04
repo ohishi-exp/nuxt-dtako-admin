@@ -64,53 +64,56 @@ export type ScrapeAlertTargetResolution = LineworksDestinationResolution;
  * [`resolveLineworksDestination`] が持つ — netprint cron と同じ規則・同じ文言。
  */
 export function resolveScrapeAlertTarget(raw: unknown): ScrapeAlertTargetResolution {
-  if (typeof raw !== "string") {
-    return { ok: false, error: describeUnsetTarget() };
-  }
-  const trimmed = raw.trim();
-  if (trimmed === "") {
-    return { ok: false, error: describeUnsetTarget() };
+  return resolveLineworksTargetVar(raw, SCRAPE_ALERT_TARGET_VAR, "スクレイプ失敗の通知");
+}
+
+/**
+ * plain 変数 1 本 (JSON 1 件 `{"channel_id":"…"}` / `{"recipient_id":"…"}`) を宛先 1 つに
+ * 解決する。**通知の種類ごとに変数を分け、このパースは書き写さない** — 帰着予定の通知
+ * (`RETURN_ETA_TARGET`) もここを通る。エラー文言に変数名と「何の通知か」を入れるのは、
+ * Tail Worker を覗いた運用者が次にやることを決められる形にするため。
+ *
+ * 未設定は fail-closed (`{ok:false}`)。呼び出し側が「送っていない」を明示する。
+ */
+export function resolveLineworksTargetVar(
+  raw: unknown,
+  varName: string,
+  what: string,
+): LineworksDestinationResolution {
+  if (typeof raw !== "string" || raw.trim() === "") {
+    return { ok: false, error: describeUnsetTarget(varName, what) };
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(trimmed);
+    parsed = JSON.parse(raw.trim());
   } catch {
-    return {
-      ok: false,
-      error: `${SCRAPE_ALERT_TARGET_VAR} が JSON としてパースできません`,
-    };
+    return { ok: false, error: `${varName} が JSON としてパースできません` };
   }
-  if (parsed === null) {
-    return { ok: false, error: describeNotAnObject() };
-  }
-  if (Array.isArray(parsed)) {
-    return { ok: false, error: describeNotAnObject() };
-  }
-  if (typeof parsed !== "object") {
-    return { ok: false, error: describeNotAnObject() };
+  if (parsed === null || Array.isArray(parsed) || typeof parsed !== "object") {
+    return { ok: false, error: describeNotAnObject(varName) };
   }
   const resolved = resolveLineworksDestination(parsed as LineworksDestinationConfig);
   if (resolved.ok) {
     return resolved;
   }
-  return { ok: false, error: `${SCRAPE_ALERT_TARGET_VAR}: ${resolved.error}` };
+  return { ok: false, error: `${varName}: ${resolved.error}` };
 }
 
 /** 未設定の理由。**「送っていない」と「どこに何を入れれば送れるようになるか」の
  * 両方**を書く — この 1 行を読む人は、通知が来ないことに気づいて Tail Worker を
  * 覗いた運用者で、次にやることが決まる形でないと意味が無い。 */
-function describeUnsetTarget(): string {
+function describeUnsetTarget(varName: string, what: string): string {
   return (
-    `${SCRAPE_ALERT_TARGET_VAR} が未設定のため、スクレイプ失敗の通知を送っていません ` +
+    `${varName} が未設定のため、${what}を送っていません ` +
     `(Cloudflare dashboard の plain 変数に {"channel_id":"<uuid>"} か {"recipient_id":"<uuid>"} を 1 件入れてください)`
   );
 }
 
 /** JSON ではあるが 1 件のオブジェクトではない時の理由。**配列を名指しする** —
  * `NETPRINT_TARGETS` が JSON 配列なので、そちらの形をそのまま貼る間違いが起きうる。 */
-function describeNotAnObject(): string {
+function describeNotAnObject(varName: string): string {
   return (
-    `${SCRAPE_ALERT_TARGET_VAR} は JSON オブジェクト 1 件である必要があります ` +
+    `${varName} は JSON オブジェクト 1 件である必要があります ` +
     `(NETPRINT_TARGETS のような配列ではありません)`
   );
 }
