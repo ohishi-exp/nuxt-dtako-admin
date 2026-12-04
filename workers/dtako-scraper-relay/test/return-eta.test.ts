@@ -7,7 +7,7 @@ import {
   findPlannedReturnDate,
   findStockRestDates,
   forecastStopover,
-  isWeekend,
+  isDayOff,
   jstDate,
   selectOwnRows,
   travelMs,
@@ -210,7 +210,7 @@ describe("selectOwnRows", () => {
   });
 });
 
-describe("findCargoOnBoard / findStockRestDates / isWeekend", () => {
+describe("findCargoOnBoard / findStockRestDates / isDayOff", () => {
   it("積日が今日以前で卸し終えていない運送行のうち、最も早く卸すもの", () => {
     const rows = [
       row({ sale_date: "2026-12-03", delivery_date: "2026-12-08", dest_area_name: AREA_B }),
@@ -240,8 +240,8 @@ describe("findCargoOnBoard / findStockRestDates / isWeekend", () => {
     ];
     expect(findStockRestDates(rows, "2026-12-04")).toEqual(["2026-12-05", "2026-12-06"]);
   });
-  it("土日だけが週末", () => {
-    expect(["2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"].map(isWeekend)).toEqual([false, true, true, false]);
+  it("土日と祝日が休み", () => {
+    expect(["2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07", "2026-11-03"].map(isDayOff)).toEqual([false, true, true, false, true]);
   });
 });
 
@@ -269,6 +269,11 @@ describe("forecastStopover (営業所に途中で寄る見込み)", () => {
       reason: "weekend",
       nextDelivery: { date: "2026-12-07", area: AREA_A },
     });
+  });
+  it("平日の祝日をはさむなら weekend (土日祝)", () => {
+    // 11/3 (火・文化の日) 10:00 → 翌日卸し。同じ並びの平日 (11/10 → 11/11) は余りが無く寄らない
+    expect(forecastStopover({ ...base, now: new Date("2026-11-03T01:00:00Z"), next: cargo("2026-11-04") })?.reason).toBe("weekend");
+    expect(forecastStopover({ ...base, now: new Date("2026-11-10T01:00:00Z"), next: cargo("2026-11-11") })).toBeNull();
   });
   it("平日でも 1 日以上余るなら slack", () => {
     const mon = new Date("2026-12-07T01:00:00Z");
