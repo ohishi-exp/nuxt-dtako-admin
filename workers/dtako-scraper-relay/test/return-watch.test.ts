@@ -204,7 +204,7 @@ describe("文面", () => {
           }),
         }),
       );
-    expect(forecast("weekend")).toContain("[途中 12/4 18:00 頃 北九州営業所に寄る見込み (土日、12/7 架空県甲市 卸しの前)] [積置休み 12/5,12/6]");
+    expect(forecast("weekend")).toContain("[途中 12/4 18:00 頃 北九州営業所に寄る見込み (土日祝、12/7 架空県甲市 卸しの前)] [積置休み 12/5,12/6]");
     expect(forecast("slack")).toContain("(日程に余裕、");
     expect(forecast("stock_rest")).toContain("(積置休み、");
     expect(describeWatchLine(watchRow({ depot_key: "x", eta_json: eta({ stopover: { depotEta: "2026-12-04T09:00:00.000Z", reason: "weekend", nextDelivery: { date: "2026-12-07", area: "a" } } }) }))).toContain("x に寄る見込み".replace(" ", ""));
@@ -358,7 +358,7 @@ describe("refreshReturnWatches", () => {
       expect(r).toMatchObject({ arrived: 0, stopovers: 1, updated: 1, errors: [] });
       expect(sent).toEqual([
         "【途中で寄った】架空100か3001 架空　太郎 が北九州営業所に寄りました (運行外, 12/4 10:00 確認)。" +
-          "土日をはさんで 12/7 架空県甲市 卸しの荷が残っているので監視を続けます",
+          "土日祝をはさんで 12/7 架空県甲市 卸しの荷が残っているので監視を続けます",
       ]);
       // 別の車 (枝番 01) の卸地は見ない
       expect(geocoded).toEqual(["架空県甲市"]);

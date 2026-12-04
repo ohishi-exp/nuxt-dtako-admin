@@ -30,6 +30,7 @@ export default defineConfig({
         'src/return-watch.ts',
         'src/depot-distance.ts',
         'src/return-eta.ts',
+        'src/jp-holiday.ts',
         'src/gsi-geocode.ts',
         'src/theearth-client.ts',
         'src/alc-internal-upload.ts',

@@ -13,7 +13,7 @@
  *    active の車両ごとに一番星の行を引き、卸地を座標にし、ETA を出し直して D1 に書く。
  * 3. 営業所の近くで「運行終了 / 運行外」になったら帰着とみなし、LINE WORKS へ 1 通送って
  *    status を ended にする。**ただし卸していない荷を積んだままなら「途中で寄った」**
- *    (土日を営業所で過ごす等) として 1 通だけ送り、監視を続ける。営業所を離れたらまた
+ *    (土日祝を営業所で過ごす等) として 1 通だけ送り、監視を続ける。営業所を離れたらまた
  *    帰着を待つ (2026-12-05、積んだまま大阪に寄った 2 台を帰着として終わらせていた)。
  * 4. 毎朝 8:00 (JST) に active の一覧を 1 通送る。日付が変わった ETA は「変更」と書く。
  *
@@ -26,7 +26,7 @@ import { plate4OfVehicleCd } from "./etc-card-register";
 import {
   estimateReturnEta,
   findCargoOnBoard,
-  isWeekend,
+  isDayOff,
   jstDate,
   selectOwnRows,
   type IchibanTripRow,
@@ -356,7 +356,7 @@ export function buildArrivedMessage(row: ReturnWatchRow, depot: ReturnDepot, v: 
   return `【帰着】${whoOf(row)} が${depot.name}に戻りました (${v.allState}, ${jstMinute(now.toISOString())} 確認)`;
 }
 
-/** 積んだまま寄った通知。土日をはさむならそう書く。 */
+/** 積んだまま寄った通知。土日祝をはさむならそう書く。 */
 export function buildStopoverMessage(
   row: ReturnWatchRow,
   depot: ReturnDepot,
@@ -365,22 +365,22 @@ export function buildStopoverMessage(
   now: Date,
 ): string {
   const date = cargo.delivery_date as string;
-  const weekend = hasWeekendBetween(jstDate(now), date) ? "土日をはさんで " : "";
+  const weekend = hasDayOffBetween(jstDate(now), date) ? "土日祝をはさんで " : "";
   return (
     `【途中で寄った】${whoOf(row)} が${depot.name}に寄りました (${v.allState}, ${jstMinute(now.toISOString())} 確認)。` +
     `${weekend}${mdOf(date)} ${cargo.dest_area_name || "卸地不明"} 卸しの荷が残っているので監視を続けます`
   );
 }
 
-function hasWeekendBetween(from: string, toExclusive: string): boolean {
+function hasDayOffBetween(from: string, toExclusive: string): boolean {
   for (let t = Date.parse(`${from}T00:00:00Z`); t < Date.parse(`${toExclusive}T00:00:00Z`); t += DAY_MS) {
-    if (isWeekend(new Date(t).toISOString().slice(0, 10))) return true;
+    if (isDayOff(new Date(t).toISOString().slice(0, 10))) return true;
   }
   return false;
 }
 
 const STOPOVER_REASON_LABEL: Record<StopoverReason, string> = {
-  weekend: "土日",
+  weekend: "土日祝",
   slack: "日程に余裕",
   stock_rest: "積置休み",
 };

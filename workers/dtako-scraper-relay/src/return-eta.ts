@@ -32,7 +32,7 @@
  *   (`findCargoOnBoard`)。積日が先の行は次の運行なので数えない
  * - **寄る見込み** (`forecastStopover`) = 営業所が「今の位置 → 次の納入先」の道筋にあり
  *   (寄り道が `stopoverMaxDetourKm` か直行の `stopoverMaxDetourRatio` 以内)、かつ
- *   営業所に着く日から納入日の前日までに**土日がある** / 1 日以上**余る** /
+ *   営業所に着く日から納入日の前日までに**土日祝がある** / 1 日以上**余る** /
  *   **「積置休み」の行がある** (補助。後から入力されることが多い) のどれか
  * - 一番星には同じ車輌C の別の車 (枝番違い) が混ざるので、監視中の乗務員の行の枝番に
  *   絞ってから使う (`selectOwnRows`)
@@ -44,6 +44,7 @@
  * (改善基準告示の形をなぞった目安。法令判定ではない)。
  */
 import { haversineKm, isValidLatLng } from "./depot-distance";
+import { isJpHoliday } from "./jp-holiday";
 import type { LatLng } from "./depot-distance";
 
 /** 一番星 `/api/sales/vehicle-daily` の 1 行のうち、推定に使う列だけ。 */
@@ -142,7 +143,8 @@ export interface ReturnEta {
 
 /**
  * 途中で営業所に寄る理由。
- * - `weekend` — 営業所に着く日から納入日の前日までに土日がある
+ * - `weekend` — 営業所に着く日から納入日の前日までに土日祝がある (キー名は保存済みの推定と
+ *   揃えるため `weekend` のまま)
  * - `slack` — 営業所経由でも納入日の前日までに着いてしまう (1 日以上余る)
  * - `stock_rest` — 上の 2 つは無いが、その間に「積置休み」の行がある (補助)
  */
@@ -260,10 +262,10 @@ function datesBetween(from: string, toExclusive: string): string[] {
   return out;
 }
 
-/** 土曜か日曜か (暦日の曜日。祝日は見ない)。 */
-export function isWeekend(date: string): boolean {
+/** 土曜・日曜・祝日 (振替休日・国民の休日を含む) か。 */
+export function isDayOff(date: string): boolean {
   const day = new Date(`${date}T00:00:00Z`).getUTCDay();
-  return day === 0 || day === 6;
+  return day === 0 || day === 6 || isJpHoliday(date);
 }
 
 /**
@@ -295,7 +297,7 @@ export function forecastStopover(input: {
   const waitDates = datesBetween(jstDate(depotEta), deliveryDate);
   const reachDest = new Date(depotEta.getTime() + travelMs(depotToNext, params));
   let reason: StopoverReason | null = null;
-  if (waitDates.some(isWeekend)) reason = "weekend";
+  if (waitDates.some(isDayOff)) reason = "weekend";
   else if (daysBetween(jstDate(reachDest), deliveryDate) >= 1) reason = "slack";
   else if (input.stockRestDates.some((d) => waitDates.includes(d))) reason = "stock_rest";
   if (reason === null) return null;
