@@ -104,7 +104,7 @@ async function notifyNow() {
     pageError.value = ''
   }
   catch (e) {
-    pageError.value = describeCaughtError(e, 'もう一度「今すぐ送る」を押してください')
+    pageError.value = describeCaughtError(e, 'もう一度「今すぐ LINE WORKS に送る」を押してください')
   }
   finally {
     busy.value = null
