@@ -111,6 +111,24 @@ async function notifyNow() {
   }
 }
 
+/** 今日だけ 1 時間ごとに一覧を送る / 止める (日付が変われば relay 側で自然に止まる)。 */
+async function toggleHourly() {
+  const on = !view.value?.hourly_today
+  busy.value = 'hourly'
+  try {
+    await $fetch(`/restraint-api/return-watch?hourly=${on ? 'on' : 'off'}`, { method: 'PUT', headers: authHeaders() })
+    notifyResult.value = on ? '今日いっぱい、1 時間ごとに一覧を送ります (次の 10 分更新から)' : '1 時間ごとの一覧を止めました'
+    pageError.value = ''
+    await load()
+  }
+  catch (e) {
+    pageError.value = describeCaughtError(e, `もう一度「${on ? '今日だけ 1 時間ごとに送る' : '1 時間ごとを止める'}」を押してください`)
+  }
+  finally {
+    busy.value = null
+  }
+}
+
 function changeComp(comp: string) {
   viewerComp.value = comp
   localStorage.setItem(VIEWER_COMP_STORAGE_KEY, comp)
@@ -163,6 +181,7 @@ onMounted(async () => {
     <p class="text-sm text-gray-500">
       一番星の最後の卸 (納入年月日と卸地) と車両の現在位置から、営業所までの直線距離で帰着をおおよそ推定します。
       推定は 10 分おきに更新され、毎朝 8:00 に一覧、営業所に戻って運行終了したときに 1 通、LINE WORKS へ送ります。
+      「今日だけ 1 時間ごとに送る」を入れると、次の 10 分更新で 1 通、その後はその日のあいだ毎時 0〜10 分ごろに同じ一覧を送ります。
       一番星の「帰庫」の行は配車の予定日として並べて表示します。
     </p>
 
@@ -175,6 +194,16 @@ onMounted(async () => {
         </h2>
         <UButton size="xs" variant="outline" icon="i-lucide-send" :loading="busy === 'notify'" :disabled="busy !== null || activeWatches.length === 0" @click="notifyNow">
           今すぐ LINE WORKS に送る
+        </UButton>
+        <UButton
+          size="xs"
+          :variant="view.hourly_today ? 'solid' : 'outline'"
+          icon="i-lucide-alarm-clock"
+          :loading="busy === 'hourly'"
+          :disabled="busy !== null"
+          @click="toggleHourly"
+        >
+          {{ view.hourly_today ? '1 時間ごとを止める (今日だけ送信中)' : '今日だけ 1 時間ごとに送る' }}
         </UButton>
         <span v-if="notifyResult" class="text-sm text-green-600">{{ notifyResult }}</span>
       </div>

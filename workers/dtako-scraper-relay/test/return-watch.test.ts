@@ -14,6 +14,8 @@ import {
   parseIchibanTrips,
   refreshReturnWatches,
   RETURN_DEPOTS,
+  sendHourlyIfDue,
+  setHourlyNotify,
   toVehicleSnapshots,
   type RefreshDeps,
   type ReturnWatchRow,
@@ -55,7 +57,7 @@ function snap(over: Partial<VehicleSnapshot>): VehicleSnapshot {
 
 let db: SqliteD1;
 beforeEach(async () => {
-  db = await openSqliteD1(["0023_create_return_watch.sql", "0024_return_watch_departed_at.sql", "0025_return_watch_stopover_at.sql"]);
+  db = await openSqliteD1(["0023_create_return_watch.sql", "0024_return_watch_departed_at.sql", "0025_return_watch_stopover_at.sql", "0026_return_hourly_notify.sql"]);
 });
 
 function seedWatch(over: Partial<ReturnWatchRow> = {}): number {
@@ -518,5 +520,78 @@ describe("handleReturnWatchRoute", () => {
 
   it("他の method は 405", async () => {
     expect((await call("PUT")).status).toBe(405);
+  });
+
+  it("PUT ?hourly=on|off で今日だけ 1 時間ごとを入れる / 止める。GET の hourly_today に出る (comp で区切る)", async () => {
+    expect((await call("GET")).body).toMatchObject({ hourly_today: false });
+    expect(await call("PUT", undefined, "?hourly=on")).toEqual({ status: 200, body: { ok: true, hourly_today: true } });
+    expect((await call("GET")).body).toMatchObject({ hourly_today: true });
+    expect(db.rows("SELECT comp_id, until_date FROM return_hourly_notify")).toEqual([{ comp_id: COMP, until_date: "2026-12-04" }]);
+    const other = await handleReturnWatchRoute(db, "33333333", "GET", url(), async () => null, NOW);
+    expect(other.body).toMatchObject({ hourly_today: false });
+    // 翌日は自然に false
+    const tomorrow = await handleReturnWatchRoute(db, COMP, "GET", url(), async () => null, new Date("2026-12-04T15:00:00Z"));
+    expect(tomorrow.body).toMatchObject({ hourly_today: false });
+    expect(await call("PUT", undefined, "?hourly=off")).toEqual({ status: 200, body: { ok: true, hourly_today: false } });
+    expect((await call("GET")).body).toMatchObject({ hourly_today: false });
+    expect((await call("PUT", undefined, "?hourly=yes")).status).toBe(400);
+  });
+});
+
+describe("sendHourlyIfDue (今日だけ 1 時間ごと)", () => {
+  const at = (iso: string) => new Date(iso);
+  let sent: string[];
+  const notify = async (text: string) => {
+    sent.push(text);
+  };
+  beforeEach(() => {
+    sent = [];
+  });
+
+  it("入れていなければ送らない", async () => {
+    seedWatch();
+    expect(await sendHourlyIfDue(db, COMP, NOW, notify)).toBe(false);
+    expect(sent).toEqual([]);
+  });
+
+  it("入れた後の最初の tick で送り、同じ時のうちは送らず、時が変わればまた送る", async () => {
+    seedWatch();
+    await setHourlyNotify(db, COMP, true, NOW);
+    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T01:05:00Z"), notify)).toBe(true);
+    expect(sent[0].split("\n")[0]).toBe("【帰着予定】12/4 10:05 時点 (1 台)");
+    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T01:55:00Z"), notify)).toBe(false);
+    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T02:00:00Z"), notify)).toBe(true);
+    expect(sent.map((t) => t.split("\n")[0])).toEqual(["【帰着予定】12/4 10:05 時点 (1 台)", "【帰着予定】12/4 11:00 時点 (1 台)"]);
+    // 入れ直しても同じ時には 2 通目を送らない
+    await setHourlyNotify(db, COMP, true, at("2026-12-04T02:30:00Z"));
+    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T02:30:00Z"), notify)).toBe(false);
+  });
+
+  it("日付 (JST) が変われば止まる。止めればその日でも送らない", async () => {
+    seedWatch();
+    await setHourlyNotify(db, COMP, true, NOW);
+    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T15:00:00Z"), notify)).toBe(false); // 12/5 0:00 JST
+    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T14:50:00Z"), notify)).toBe(true); // 12/4 23:50 JST
+    await setHourlyNotify(db, COMP, false, NOW);
+    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T14:55:00Z"), notify)).toBe(false);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("監視中が 0 台なら送らず、その時はもう見ない", async () => {
+    await setHourlyNotify(db, COMP, true, NOW);
+    expect(await sendHourlyIfDue(db, COMP, NOW, notify)).toBe(false);
+    expect(sent).toEqual([]);
+    expect(db.rows("SELECT last_sent_at FROM return_hourly_notify")).toEqual([{ last_sent_at: NOW.toISOString() }]);
+  });
+
+  it("送れなかったら時刻を書かず、次の tick でやり直す", async () => {
+    seedWatch();
+    await setHourlyNotify(db, COMP, true, NOW);
+    await expect(
+      sendHourlyIfDue(db, COMP, NOW, async () => {
+        throw new Error("LINE WORKS 失敗");
+      }),
+    ).rejects.toThrow("LINE WORKS 失敗");
+    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T01:10:00Z"), notify)).toBe(true);
   });
 });

@@ -603,6 +603,7 @@ import {
   listActiveWatches,
   refreshReturnWatches,
   RETURN_ETA_TARGET_VAR,
+  sendHourlyIfDue,
   type ReturnWatchDb,
 } from "./return-watch";
 import { geocodeArea } from "./gsi-geocode";
@@ -7912,6 +7913,18 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       }
     } catch (err) {
       console.error(JSON.stringify({ return_watch: "failed", comp_id: compId, error: describeUnknownError(err) }));
+    }
+    // 今日だけ 1 時間ごとの一覧。推定を出し直した後に送る (送れなければ次の tick でやり直す)。
+    try {
+      const sent = await sendHourlyIfDue(
+        this.env.DTAKO_DB as unknown as ReturnWatchDb,
+        compId,
+        new Date(),
+        (text) => this.sendReturnEtaText(text),
+      );
+      if (sent) console.log(JSON.stringify({ return_eta_hourly: "sent", comp_id: compId }));
+    } catch (err) {
+      console.error(JSON.stringify({ return_eta_hourly: "not_sent", comp_id: compId, error: describeUnknownError(err) }));
     }
   }
 
