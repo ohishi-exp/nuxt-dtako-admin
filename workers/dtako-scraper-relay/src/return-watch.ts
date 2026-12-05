@@ -408,37 +408,51 @@ function parseEta(row: ReturnWatchRow): ReturnEta | null {
 }
 
 /** 一覧の 1 行。`withDepot` が false なら頭の「営業所 ←」を省く (営業所ごとの見出しの下に並べるとき)。 */
-export function describeWatchLine(row: ReturnWatchRow, withDepot = true): string {
+/**
+ * 監視 1 台の説明を、見出し (営業所 ← 車両 乗務員) と項目 (帰着予定・寄る見込み・積置休み…) に分けて返す。
+ * 1 行にまとめるのが `describeWatchLine`、項目ごとに改行するのが 1 時間ごとの 1 通。
+ */
+function describeWatchParts(row: ReturnWatchRow, withDepot: boolean): { head: string; items: string[] } {
   const depot = findReturnDepot(row.depot_key);
   const head = withDepot ? `${depot?.name ?? row.depot_key} ← ${whoOf(row)}` : whoOf(row);
   const eta = parseEta(row);
-  if (eta === null || eta.eta === null) return `${head}: 推定できません (位置も卸地も不明)`;
-  const parts = [`${head}: ${jstMinute(eta.eta)} 頃`];
-  if (eta.basis === "last_delivery" && eta.lastDelivery) {
-    parts.push(`(${mdOf(eta.lastDelivery.date)} ${eta.lastDelivery.area} 卸し後)`);
-  } else {
-    parts.push("(現在地から)");
-  }
+  if (eta === null || eta.eta === null) return { head, items: ["推定できません (位置も卸地も不明)"] };
+  const basis =
+    eta.basis === "last_delivery" && eta.lastDelivery
+      ? `(${mdOf(eta.lastDelivery.date)} ${eta.lastDelivery.area} 卸し後)`
+      : "(現在地から)";
+  const items = [`${jstMinute(eta.eta)} 頃 ${basis}`];
   if (row.stopover_at !== null) {
-    parts.push(`[${depot?.name ?? row.depot_key}に途中で寄っています ${jstMinute(row.stopover_at)}〜]`);
+    items.push(`[${depot?.name ?? row.depot_key}に途中で寄っています ${jstMinute(row.stopover_at)}〜]`);
   } else if (eta.stopover) {
     const s = eta.stopover;
-    parts.push(
+    items.push(
       `[途中 ${jstMinute(s.depotEta)} 頃 ${depot?.name ?? row.depot_key}に寄る見込み (${STOPOVER_REASON_LABEL[s.reason]}、` +
         `${mdOf(s.nextDelivery.date)} ${s.nextDelivery.area} 卸しの前)]`,
     );
   }
   if (eta.stockRestDates && eta.stockRestDates.length > 0) {
-    parts.push(`[積置休み ${eta.stockRestDates.map(mdOf).join(",")}]`);
+    items.push(`[積置休み ${eta.stockRestDates.map(mdOf).join(",")}]`);
   }
   if (eta.plannedReturnDate !== null) {
     const gap = eta.mismatchDays ? ` / ${eta.mismatchDays > 0 ? "+" : ""}${eta.mismatchDays}日ずれ` : "";
-    parts.push(`[帰庫予定 ${mdOf(eta.plannedReturnDate)}${gap}]`);
+    items.push(`[帰庫予定 ${mdOf(eta.plannedReturnDate)}${gap}]`);
   }
   if (row.prev_eta_date !== null && row.prev_eta_date !== row.eta_date) {
-    parts.push(`※変更 ${mdOf(row.prev_eta_date)}→${mdOf(row.eta_date as string)}`);
+    items.push(`※変更 ${mdOf(row.prev_eta_date)}→${mdOf(row.eta_date as string)}`);
   }
-  return parts.join(" ");
+  return { head, items };
+}
+
+export function describeWatchLine(row: ReturnWatchRow, withDepot = true): string {
+  const { head, items } = describeWatchParts(row, withDepot);
+  return `${head}: ${items.join(" ")}`;
+}
+
+/** 項目ごとに 1 行 (見出し → 帰着予定 → 寄る見込み …)。1 時間ごとの 1 通の詳細に使う。 */
+export function describeWatchLines(row: ReturnWatchRow): string {
+  const { head, items } = describeWatchParts(row, true);
+  return [head, ...items].join("\n");
 }
 
 /** 営業所の並び順 (`RETURN_DEPOTS` の順。一覧に無いキーは最後)。 */
@@ -509,13 +523,13 @@ export function nearestOutlook(row: ReturnWatchRow): string {
   return `${jstMinute(eta.eta)} 頃 ${depotName}に帰着見込み`;
 }
 
-/** 1 時間ごとの 1 通 (1 台ぶん)。1 行目にいちばん近い見込み、1 行空けて詳細。 */
+/** 1 時間ごとの 1 通 (1 台ぶん)。1 行目にいちばん近い見込み、1 行空けて詳細 (項目ごとに 1 行)。 */
 export function buildHourlyMessage(row: ReturnWatchRow, now: Date): string {
   return [
     `${whoOf(row)}: ${nearestOutlook(row)}`,
     "",
     `【帰着予定】${jstMinute(now.toISOString())} 時点`,
-    describeWatchLine(row),
+    describeWatchLines(row),
   ].join("\n");
 }
 
