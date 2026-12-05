@@ -14,6 +14,9 @@ export interface ReturnWatchVehicle {
   allState: string | null
   dataDatetime: string | null
   address: string | null
+  /** 車輌動態の位置 (取れないときは null / 0) */
+  lat?: number | null
+  lng?: number | null
 }
 
 /** relay の監視行 (一覧用に `line` = 1 行の説明を relay が組んで返す)。 */
@@ -28,6 +31,12 @@ export interface ReturnWatchEntry {
   ended_at: string | null
   eta_updated_at: string | null
   line: string
+  /** 行頭の「○○営業所 ←」を省いた 1 行 (営業所の見出しの下に並べる用) */
+  line_body?: string
+  /** relay の推定 (帰着予定の時刻 `eta` だけを並び順に使う) */
+  eta?: { eta: string | null } | null
+  /** 今日だけ 1 時間ごとに、この 1 台を送っているか (日付が変われば false に戻る) */
+  hourly_today?: boolean
 }
 
 export interface ReturnWatchView {
@@ -35,8 +44,6 @@ export interface ReturnWatchView {
   watches: ReturnWatchEntry[]
   vehicles: ReturnWatchVehicle[]
   vehicles_updated_at: string | null
-  /** 今日だけ 1 時間ごとの一覧が入っているか (日付が変われば false に戻る) */
-  hourly_today?: boolean
 }
 
 /**
@@ -72,4 +79,58 @@ export function filterVehicles(
     const hay = [v.driverCode, v.driverName, v.vehicleName].map(s => (s ?? '').replace(/[\s　]/g, '')).join(' ')
     return hay.includes(q)
   })
+}
+
+export interface ReturnWatchGroup {
+  key: string
+  name: string
+  watches: ReturnWatchEntry[]
+}
+
+/**
+ * 監視中を営業所ごとに分ける (オーナー指示 2026-12-05「営業所ごとわけて」)。
+ * 営業所は `depots` の順 (一覧に無いキーは最後)、中は帰着予定の早い順で、推定できないものは
+ * 最後・同じ時刻どうしは登録順。LINE WORKS の毎朝の一覧 (relay `buildDailyMessage`) と同じ並び。
+ */
+export function groupWatchesByDepot(
+  watches: readonly ReturnWatchEntry[],
+  depots: ReadonlyArray<{ key: string, name: string }>,
+): ReturnWatchGroup[] {
+  const order = (key: string) => {
+    const i = depots.findIndex(d => d.key === key)
+    return i === -1 ? depots.length : i
+  }
+  const etaOf = (w: ReturnWatchEntry) => {
+    const t = w.eta?.eta ? Date.parse(w.eta.eta) : Number.NaN
+    return Number.isNaN(t) ? Number.POSITIVE_INFINITY : t
+  }
+  const sorted = [...watches].sort((a, b) =>
+    order(a.depot_key) - order(b.depot_key) || etaOf(a) - etaOf(b) || a.id - b.id)
+  const groups: ReturnWatchGroup[] = []
+  for (const w of sorted) {
+    let g = groups.at(-1)
+    if (!g || g.key !== w.depot_key) {
+      g = { key: w.depot_key, name: depots.find(d => d.key === w.depot_key)?.name ?? w.depot_key, watches: [] }
+      groups.push(g)
+    }
+    g.watches.push(w)
+  }
+  return groups
+}
+
+/** 地図に出せる位置か (null・0・範囲外は出さない。relay `isValidLatLng` と同じ線)。 */
+export function vehicleLatLng(v: ReturnWatchVehicle | null | undefined): { lat: number, lng: number } | null {
+  const lat = v?.lat
+  const lng = v?.lng
+  if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng)) return null
+  if (lat === 0 && lng === 0) return null
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null
+  return { lat, lng }
+}
+
+/** OpenStreetMap の埋め込み地図 (位置に印、周り約 ±0.08 度 ≒ 十数 km を表示)。 */
+export function osmEmbedUrl(p: { lat: number, lng: number }, span = 0.08): string {
+  const f = (n: number) => n.toFixed(5)
+  const bbox = [p.lng - span, p.lat - span, p.lng + span, p.lat + span].map(f).join(',')
+  return `https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${f(p.lat)},${f(p.lng)}`
 }

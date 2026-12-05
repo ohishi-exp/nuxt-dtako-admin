@@ -7914,15 +7914,17 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     } catch (err) {
       console.error(JSON.stringify({ return_watch: "failed", comp_id: compId, error: describeUnknownError(err) }));
     }
-    // 今日だけ 1 時間ごとの一覧。推定を出し直した後に送る (送れなければ次の tick でやり直す)。
+    // 今日だけ 1 時間ごとの 1 台 1 通。推定を出し直した後に送る (送れなかった台は次の tick でやり直す)。
     try {
-      const sent = await sendHourlyIfDue(
+      const hourly = await sendHourlyIfDue(
         this.env.DTAKO_DB as unknown as ReturnWatchDb,
         compId,
         new Date(),
         (text) => this.sendReturnEtaText(text),
       );
-      if (sent) console.log(JSON.stringify({ return_eta_hourly: "sent", comp_id: compId }));
+      if (hourly.sent > 0 || hourly.errors.length > 0) {
+        console.log(JSON.stringify({ return_eta_hourly: "done", comp_id: compId, ...hourly }));
+      }
     } catch (err) {
       console.error(JSON.stringify({ return_eta_hourly: "not_sent", comp_id: compId, error: describeUnknownError(err) }));
     }

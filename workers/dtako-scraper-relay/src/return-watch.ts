@@ -221,11 +221,15 @@ export interface ReturnWatchRow {
   departed_at: string | null;
   /** 荷を積んだまま営業所に寄って停まっている間だけ入る (寄ったと見えた時刻)。離れたら消す。 */
   stopover_at: string | null;
+  /** 今日だけ 1 時間ごとに、この 1 台を送る日 (JST)。null は送らない。 */
+  hourly_until: string | null;
+  /** 1 時間ごとの 1 通を最後に送った時刻。 */
+  hourly_sent_at: string | null;
 }
 
 const WATCH_COLUMNS =
   "id, comp_id, vehicle_cd, vehicle_name, driver_code, driver_name, depot_key, status, created_at, " +
-  "ended_at, eta_json, eta_date, prev_eta_date, eta_updated_at, departed_at, stopover_at";
+  "ended_at, eta_json, eta_date, prev_eta_date, eta_updated_at, departed_at, stopover_at, hourly_until, hourly_sent_at";
 
 export async function listActiveWatches(db: ReturnWatchDb, compId: string): Promise<ReturnWatchRow[]> {
   const res = await db
@@ -452,8 +456,8 @@ function etaOrder(row: ReturnWatchRow): number {
  * 毎朝の一覧 (と「今すぐ送る」)。**営業所ごとにまとめ**、見出しの下に帰着予定の早い順で並べる
  * (オーナー指示 2026-12-05)。
  */
-export function buildDailyMessage(rows: readonly ReturnWatchRow[], now: Date, when = "朝"): string {
-  const title = `【帰着予定】${mdOf(jstDate(now))} ${when} (${rows.length} 台)`;
+export function buildDailyMessage(rows: readonly ReturnWatchRow[], now: Date): string {
+  const title = `【帰着予定】${mdOf(jstDate(now))} 朝 (${rows.length} 台)`;
   if (rows.length === 0) return `${title}\n監視中の車両はありません`;
   const groups = new Map<string, ReturnWatchRow[]>();
   const sorted = [...rows].sort(
@@ -474,66 +478,52 @@ export function buildDailyMessage(rows: readonly ReturnWatchRow[], now: Date, wh
 }
 
 // ---------------------------------------------------------------------------
-// 今日だけ 1 時間ごとの一覧 (オーナー指示 2026-12-05)
+// 今日だけ 1 時間ごと (監視 1 台ごと。オーナー指示 2026-12-05「1台ずつにして」)
 // ---------------------------------------------------------------------------
-
-export interface HourlyNotifyState {
-  /** この日 (JST) のあいだだけ送る。null は止まっている。 */
-  until_date: string | null;
-  last_sent_at: string | null;
-}
 
 /** JST の「日付 + 時」(`yyyy-mm-ddThh`)。同じ時に 2 通送らないための比較に使う。 */
 function jstHourKey(at: Date): string {
   return new Date(at.getTime() + 9 * 60 * 60 * 1000).toISOString().slice(0, 13);
 }
 
-export async function loadHourlyNotify(db: ReturnWatchDb, compId: string): Promise<HourlyNotifyState> {
-  const res = await db
-    .prepare("SELECT until_date, last_sent_at FROM return_hourly_notify WHERE comp_id = ?")
-    .bind(compId)
-    .all<HourlyNotifyState>();
-  return res.results[0] ?? { until_date: null, last_sent_at: null };
-}
-
-/** 入れると今日 (JST) いっぱい、止めると null。入れ直しても最後に送った時刻は残す。 */
-export async function setHourlyNotify(db: ReturnWatchDb, compId: string, on: boolean, now: Date): Promise<void> {
-  await db
-    .prepare(
-      "INSERT INTO return_hourly_notify (comp_id, until_date, last_sent_at) VALUES (?, ?, NULL) " +
-        "ON CONFLICT (comp_id) DO UPDATE SET until_date = excluded.until_date",
-    )
-    .bind(compId, on ? jstDate(now) : null)
-    .run();
-}
-
 /** 今日が対象日で、この時 (JST) にまだ送っていなければ送る番。 */
-export function isHourlyDue(state: HourlyNotifyState, now: Date): boolean {
-  if (state.until_date !== jstDate(now)) return false;
-  return state.last_sent_at === null || jstHourKey(new Date(state.last_sent_at)) !== jstHourKey(now);
+export function isHourlyDue(row: Pick<ReturnWatchRow, "hourly_until" | "hourly_sent_at">, now: Date): boolean {
+  if (row.hourly_until !== jstDate(now)) return false;
+  return row.hourly_sent_at === null || jstHourKey(new Date(row.hourly_sent_at)) !== jstHourKey(now);
+}
+
+/** 1 時間ごとの 1 通 (1 台ぶん)。 */
+export function buildHourlyMessage(row: ReturnWatchRow, now: Date): string {
+  return `【帰着予定】${jstMinute(now.toISOString())} 時点\n${describeWatchLine(row)}`;
 }
 
 /**
- * 10 分 tick の後ろで呼ぶ。送る番なら監視中の一覧を 1 通送り、送った時刻を書く。
- * 監視中が 0 台なら送らずに時刻だけ書く (その時はもう見ない)。送れなかったら時刻を書かず、
- * 次の tick でやり直す。戻り値は送ったか。
+ * 10 分 tick の後ろで呼ぶ。送る番の監視ごとに 1 通ずつ送り、送った時刻を書く。
+ * 送れなかった 1 台は時刻を書かず、次の tick でやり直す (他の台は続ける)。戻り値は送った台数と失敗。
  */
 export async function sendHourlyIfDue(
   db: ReturnWatchDb,
   compId: string,
   now: Date,
   notify: (text: string) => Promise<void>,
-): Promise<boolean> {
-  if (!isHourlyDue(await loadHourlyNotify(db, compId), now)) return false;
-  const watches = await listActiveWatches(db, compId);
-  if (watches.length > 0) {
-    await notify(buildDailyMessage(watches, now, `${jstMinute(now.toISOString()).split(" ")[1]} 時点`));
+): Promise<{ sent: number; errors: string[] }> {
+  const due = (await listActiveWatches(db, compId)).filter((row) => isHourlyDue(row, now));
+  let sent = 0;
+  const errors: string[] = [];
+  for (const row of due) {
+    try {
+      await notify(buildHourlyMessage(row, now));
+    } catch (err) {
+      errors.push(`${row.vehicle_cd}: ${err instanceof Error ? err.message : String(err)}`);
+      continue;
+    }
+    await db
+      .prepare("UPDATE return_watches SET hourly_sent_at = ? WHERE id = ?")
+      .bind(now.toISOString(), row.id)
+      .run();
+    sent++;
   }
-  await db
-    .prepare("UPDATE return_hourly_notify SET last_sent_at = ? WHERE comp_id = ?")
-    .bind(now.toISOString(), compId)
-    .run();
-  return watches.length > 0;
+  return { sent, errors };
 }
 
 // ---------------------------------------------------------------------------
@@ -706,7 +696,7 @@ export interface RouteResult {
 const ENDED_VISIBLE_DAYS = 3;
 
 /**
- * `GET` 一覧 / `POST` 登録 / `PUT ?hourly=on|off` 今日だけ 1 時間ごとの一覧 / `DELETE ?id=` 解除。`compId` は viewer 認可で決まった値
+ * `GET` 一覧 / `POST` 登録 / `PUT ?id=&hourly=on|off` その 1 台を今日だけ 1 時間ごと / `DELETE ?id=` 解除。`compId` は viewer 認可で決まった値
  * (`record.compId`) だけを渡すこと — 画面から来た comp は使わない。
  */
 export async function handleReturnWatchRoute(
@@ -719,20 +709,25 @@ export async function handleReturnWatchRoute(
 ): Promise<RouteResult> {
   if (method === "GET") {
     const since = new Date(now.getTime() - ENDED_VISIBLE_DAYS * DAY_MS).toISOString();
-    const [watches, snapshot, hourly] = await Promise.all([
+    const [watches, snapshot] = await Promise.all([
       listWatchesForView(db, compId, since),
       loadVehicleSnapshot(db, compId),
-      loadHourlyNotify(db, compId),
     ]);
     return {
       status: 200,
       body: {
         depots: RETURN_DEPOTS.map(({ key, name }) => ({ key, name })),
-        watches: watches.map((w) => ({ ...w, eta: parseEta(w), line: describeWatchLine(w) })),
+        watches: watches.map((w) => ({
+          ...w,
+          eta: parseEta(w),
+          line: describeWatchLine(w),
+          // 画面で営業所の見出しの下に並べる用 (行頭の「○○営業所 ←」を省く)
+          line_body: describeWatchLine(w, false),
+          // 今日だけ 1 時間ごとが入っているか (日付が変われば false に戻る)
+          hourly_today: w.hourly_until === jstDate(now),
+        })),
         vehicles: snapshot.vehicles,
         vehicles_updated_at: snapshot.updatedAt,
-        // 今日だけ 1 時間ごとの一覧が入っているか (日付が変われば false に戻る)
-        hourly_today: hourly.until_date === jstDate(now),
       },
     };
   }
@@ -764,10 +759,17 @@ export async function handleReturnWatchRoute(
     return { status: 201, body: { ok: true } };
   }
   if (method === "PUT" && url.searchParams.get("hourly") !== null) {
-    // `PUT ?hourly=on|off` 今日だけ 1 時間ごとの一覧を入れる / 止める
+    // `PUT ?id=&hourly=on|off` その監視 1 台を今日だけ 1 時間ごとに送る / 止める
     const flag = url.searchParams.get("hourly");
     if (flag !== "on" && flag !== "off") return { status: 400, body: { error: "hourly は on か off です" } };
-    await setHourlyNotify(db, compId, flag === "on", now);
+    const id = Number(url.searchParams.get("id"));
+    if (!Number.isSafeInteger(id) || id <= 0) return { status: 400, body: { error: "id (正の整数) が必要です" } };
+    const active = await listActiveWatches(db, compId);
+    if (!active.some((w) => w.id === id)) return { status: 404, body: { error: "監視中の行が見つかりません" } };
+    await db
+      .prepare("UPDATE return_watches SET hourly_until = ? WHERE id = ?")
+      .bind(flag === "on" ? jstDate(now) : null, id)
+      .run();
     return { status: 200, body: { ok: true, hourly_today: flag === "on" } };
   }
   if (method === "DELETE") {

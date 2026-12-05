@@ -6,7 +6,7 @@ import { currentAccessToken, getViewerComps } from '~/utils/api'
 import { describeCaughtError } from '~/utils/api-error'
 import { b64urlUtf8 } from '~/composables/useTheearthSession'
 import { dtakoCompDisplay, pickViewerComp, viewerCompOptions } from '~/utils/dtako-comps'
-import { filterVehicles, guessDepotKey, type ReturnWatchVehicle, type ReturnWatchView } from '~/utils/return-watch'
+import { filterVehicles, groupWatchesByDepot, guessDepotKey, osmEmbedUrl, vehicleLatLng, type ReturnWatchEntry, type ReturnWatchVehicle, type ReturnWatchView } from '~/utils/return-watch'
 
 const VIEWER_COMP_STORAGE_KEY = 'return-watch-viewer-comp'
 const RESTRAINT_VIEWER_COMP_STORAGE_KEY = 'restraint-viewer-comp'
@@ -49,6 +49,7 @@ const watching = computed(() => new Set((view.value?.watches ?? []).filter(w => 
 const candidates = computed(() => filterVehicles(view.value?.vehicles ?? [], query.value, watching.value))
 const depotOptions = computed(() => (view.value?.depots ?? []).map(d => ({ label: d.name, value: d.key })))
 const activeWatches = computed(() => (view.value?.watches ?? []).filter(w => w.status === 'active'))
+const activeGroups = computed(() => groupWatchesByDepot(activeWatches.value, view.value?.depots ?? []))
 const endedWatches = computed(() => (view.value?.watches ?? []).filter(w => w.status !== 'active'))
 
 function depotOf(v: ReturnWatchVehicle): string {
@@ -111,23 +112,37 @@ async function notifyNow() {
   }
 }
 
-/** 今日だけ 1 時間ごとに一覧を送る / 止める (日付が変われば relay 側で自然に止まる)。 */
-async function toggleHourly() {
-  const on = !view.value?.hourly_today
-  busy.value = 'hourly'
+/** その 1 台を今日だけ 1 時間ごとに送る / 止める (日付が変われば relay 側で自然に止まる)。 */
+async function toggleHourly(w: ReturnWatchEntry) {
+  const on = !w.hourly_today
+  busy.value = `h${w.id}`
   try {
-    await $fetch(`/restraint-api/return-watch?hourly=${on ? 'on' : 'off'}`, { method: 'PUT', headers: authHeaders() })
-    notifyResult.value = on ? '今日いっぱい、1 時間ごとに一覧を送ります (次の 10 分更新から)' : '1 時間ごとの一覧を止めました'
+    await $fetch(`/restraint-api/return-watch?id=${w.id}&hourly=${on ? 'on' : 'off'}`, { method: 'PUT', headers: authHeaders() })
+    const who = w.vehicle_name ?? w.vehicle_cd
+    notifyResult.value = on ? `${who} を今日いっぱい 1 時間ごとに送ります (次の 10 分更新から)` : `${who} の 1 時間ごとを止めました`
     pageError.value = ''
     await load()
   }
   catch (e) {
-    pageError.value = describeCaughtError(e, `もう一度「${on ? '今日だけ 1 時間ごとに送る' : '1 時間ごとを止める'}」を押してください`)
+    pageError.value = describeCaughtError(e, `もう一度「${on ? '1 時間ごと' : '1 時間ごとを止める'}」を押してください`)
   }
   finally {
     busy.value = null
   }
 }
+
+// 現在地のモーダル (車輌動態の写し。10 分おきに更新)
+const locationOf = ref<ReturnWatchEntry | null>(null)
+const locationOpen = computed({
+  get: () => locationOf.value !== null,
+  set: (open: boolean) => { if (!open) locationOf.value = null },
+})
+const locationVehicle = computed(() => view.value?.vehicles.find(v => v.vehicleCd === locationOf.value?.vehicle_cd) ?? null)
+const locationPoint = computed(() => vehicleLatLng(locationVehicle.value))
+// 地図は OpenStreetMap の埋め込み (埋め込み用に公開されている口。Google マップの埋め込みは
+// API キーが要り、キー無しの口は X-Frame-Options: SAMEORIGIN で枠に出ない)
+const mapEmbedUrl = computed(() => locationPoint.value ? osmEmbedUrl(locationPoint.value) : '')
+const mapLinkUrl = computed(() => locationPoint.value ? `https://www.google.com/maps?q=${locationPoint.value.lat},${locationPoint.value.lng}` : '')
 
 function changeComp(comp: string) {
   viewerComp.value = comp
@@ -181,7 +196,7 @@ onMounted(async () => {
     <p class="text-sm text-gray-500">
       一番星の最後の卸 (納入年月日と卸地) と車両の現在位置から、営業所までの直線距離で帰着をおおよそ推定します。
       推定は 10 分おきに更新され、毎朝 8:00 に一覧、営業所に戻って運行終了したときに 1 通、LINE WORKS へ送ります。
-      「今日だけ 1 時間ごとに送る」を入れると、次の 10 分更新で 1 通、その後はその日のあいだ毎時 0〜10 分ごろに同じ一覧を送ります。
+      車両ごとの「今日だけ 1 時間ごと」を入れると、その 1 台の帰着予定を次の 10 分更新で 1 通、その後はその日のあいだ毎時 0〜10 分ごろに送ります。
       一番星の「帰庫」の行は配車の予定日として並べて表示します。
     </p>
 
@@ -195,34 +210,44 @@ onMounted(async () => {
         <UButton size="xs" variant="outline" icon="i-lucide-send" :loading="busy === 'notify'" :disabled="busy !== null || activeWatches.length === 0" @click="notifyNow">
           今すぐ LINE WORKS に送る
         </UButton>
-        <UButton
-          size="xs"
-          :variant="view.hourly_today ? 'solid' : 'outline'"
-          icon="i-lucide-alarm-clock"
-          :loading="busy === 'hourly'"
-          :disabled="busy !== null"
-          @click="toggleHourly"
-        >
-          {{ view.hourly_today ? '1 時間ごとを止める (今日だけ送信中)' : '今日だけ 1 時間ごとに送る' }}
-        </UButton>
         <span v-if="notifyResult" class="text-sm text-green-600">{{ notifyResult }}</span>
       </div>
       <p v-if="activeWatches.length === 0" class="text-sm text-gray-500">
         監視中の車両はありません。下の一覧から登録してください。
       </p>
-      <ul class="divide-y rounded border dark:border-gray-700">
-        <li v-for="w in activeWatches" :key="w.id" class="flex items-start justify-between gap-3 p-2 text-sm">
-          <div>
-            <div>{{ w.line }}</div>
-            <div class="text-xs text-gray-500">
-              更新 {{ fmtTime(w.eta_updated_at) }}{{ w.eta_updated_at ? '' : ' (次の 10 分更新で出ます)' }}
+      <div v-for="g in activeGroups" :key="g.key" class="space-y-1">
+        <h3 class="text-sm font-semibold text-gray-600 dark:text-gray-300">
+          {{ g.name }} ({{ g.watches.length }} 台)
+        </h3>
+        <ul class="divide-y rounded border dark:border-gray-700">
+          <li v-for="w in g.watches" :key="w.id" class="flex items-start justify-between gap-3 p-2 text-sm">
+            <div>
+              <div>{{ w.line_body ?? w.line }}</div>
+              <div class="text-xs text-gray-500">
+                更新 {{ fmtTime(w.eta_updated_at) }}{{ w.eta_updated_at ? '' : ' (次の 10 分更新で出ます)' }}
+              </div>
             </div>
-          </div>
-          <UButton size="xs" color="neutral" variant="outline" :loading="busy === `w${w.id}`" @click="cancel(w.id)">
-            解除
-          </UButton>
-        </li>
-      </ul>
+            <div class="flex shrink-0 gap-2">
+              <UButton size="xs" variant="outline" icon="i-lucide-map-pin" @click="locationOf = w">
+                現在地
+              </UButton>
+              <UButton
+                size="xs"
+                :variant="w.hourly_today ? 'solid' : 'outline'"
+                icon="i-lucide-alarm-clock"
+                :loading="busy === `h${w.id}`"
+                :disabled="busy !== null"
+                @click="toggleHourly(w)"
+              >
+                {{ w.hourly_today ? '1 時間ごとを止める' : '今日だけ 1 時間ごと' }}
+              </UButton>
+              <UButton size="xs" color="neutral" variant="outline" :loading="busy === `w${w.id}`" @click="cancel(w.id)">
+                解除
+              </UButton>
+            </div>
+          </li>
+        </ul>
+      </div>
       <details v-if="endedWatches.length > 0" class="text-sm">
         <summary class="cursor-pointer text-gray-500">
           直近 3 日に終わったもの ({{ endedWatches.length }})
@@ -283,5 +308,33 @@ onMounted(async () => {
         </tbody>
       </table>
     </section>
+    <UModal v-model:open="locationOpen" :title="`現在地 — ${locationOf?.vehicle_name ?? locationOf?.vehicle_cd ?? ''}`">
+      <template #body>
+        <div class="space-y-3 text-sm">
+          <p v-if="!locationVehicle" class="text-gray-500">
+            この車両は最新の車輌動態にありません。
+          </p>
+          <template v-else>
+            <dl class="grid grid-cols-[6rem_1fr] gap-y-1">
+              <dt class="text-gray-500">乗務員</dt>
+              <dd>{{ locationVehicle.driverName ?? '-' }}</dd>
+              <dt class="text-gray-500">状態</dt>
+              <dd>{{ locationVehicle.allState ?? '-' }}</dd>
+              <dt class="text-gray-500">住所</dt>
+              <dd>{{ locationVehicle.address ?? '-' }}</dd>
+              <dt class="text-gray-500">位置の時刻</dt>
+              <dd>{{ locationVehicle.dataDatetime ?? '-' }} <span class="text-xs text-gray-500">(車輌動態の写し {{ fmtTime(view?.vehicles_updated_at ?? null) }})</span></dd>
+            </dl>
+            <p v-if="!locationPoint" class="text-gray-500">
+              位置 (緯度経度) が取れていないため地図は出せません。
+            </p>
+            <template v-else>
+              <iframe :src="mapEmbedUrl" class="h-80 w-full rounded border-0" loading="lazy" referrerpolicy="no-referrer" title="現在地の地図" />
+              <a :href="mapLinkUrl" target="_blank" rel="noopener" class="text-blue-500 hover:underline">Google マップで開く</a>
+            </template>
+          </template>
+        </div>
+      </template>
+    </UModal>
   </div>
 </template>
