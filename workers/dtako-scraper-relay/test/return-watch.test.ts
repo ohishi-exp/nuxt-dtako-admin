@@ -442,6 +442,18 @@ describe("refreshReturnWatches", () => {
     });
   });
 
+  it("乗務員が空の監視は、車輌動態に乗務員が付いた回に埋める。入っている乗務員は上書きしない", async () => {
+    const empty = seedWatch({ driver_code: null, driver_name: null });
+    const set = seedWatch({ vehicle_cd: "3002", driver_code: "9100", driver_name: "架空　先客" });
+    const { d } = deps();
+    // 乗務員なし (0) の回は埋めない
+    await refreshReturnWatches(d, COMP, [point({ driverName: "(0)" })], NOW);
+    expect(db.rows("SELECT driver_code FROM return_watches WHERE id = ?", empty)[0].driver_code).toBeNull();
+    await refreshReturnWatches(d, COMP, [point({}), point({ vehicleCd: "3002" })], NOW);
+    expect(db.rows("SELECT driver_code, driver_name FROM return_watches WHERE id = ?", empty)[0]).toEqual({ driver_code: "9001", driver_name: "架空　太郎" });
+    expect(db.rows("SELECT driver_code FROM return_watches WHERE id = ?", set)[0].driver_code).toBe("9100");
+  });
+
   it("D1 が落ちても投げずに返す", async () => {
     db.failWhen = (sql) => sql.startsWith("INSERT INTO return_vehicle_snapshots");
     const { d } = deps();
