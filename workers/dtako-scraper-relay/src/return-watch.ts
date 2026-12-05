@@ -314,6 +314,14 @@ async function saveEta(db: ReturnWatchDb, row: ReturnWatchRow, eta: ReturnEta, n
     .run();
 }
 
+/** 登録時に乗務員が付いていなかった監視へ、後から付いた乗務員を書く (空のときだけ。上書きしない)。 */
+async function fillDriver(db: ReturnWatchDb, id: number, code: string, name: string | null): Promise<void> {
+  await db
+    .prepare("UPDATE return_watches SET driver_code = ?, driver_name = ? WHERE id = ? AND driver_code IS NULL")
+    .bind(code, name, id)
+    .run();
+}
+
 async function markDeparted(db: ReturnWatchDb, id: number, now: Date): Promise<void> {
   await db
     .prepare("UPDATE return_watches SET departed_at = ? WHERE id = ? AND departed_at IS NULL")
@@ -525,6 +533,13 @@ async function refreshOne(
   if (depot === null) {
     result.errors.push(`#${row.id}: 営業所 ${row.depot_key} が RETURN_DEPOTS にありません`);
     return;
+  }
+
+  // 登録時に乗務員が付いていなかった (営業所で降りていた等) なら、付いた回に埋める。
+  // 一番星の行を乗務員の枝番に絞るのに要る (`selectOwnRows`)。
+  if (row.driver_code === null && vehicle?.driverCode) {
+    await fillDriver(deps.db, row.id, vehicle.driverCode, vehicle.driverName);
+    row = { ...row, driver_code: vehicle.driverCode, driver_name: vehicle.driverName };
   }
 
   // 帰着か途中で寄ったかを荷で決めるので、一番星は帰着の判定より先に引く。
