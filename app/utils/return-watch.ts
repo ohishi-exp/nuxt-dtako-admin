@@ -35,6 +35,8 @@ export interface ReturnWatchView {
   watches: ReturnWatchEntry[]
   vehicles: ReturnWatchVehicle[]
   vehicles_updated_at: string | null
+  /** 今日だけ 1 時間ごとの一覧が入っているか (日付が変われば false に戻る) */
+  hourly_today?: boolean
 }
 
 /**
