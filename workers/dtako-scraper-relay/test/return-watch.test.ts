@@ -3,6 +3,7 @@ import {
   buildArrivedMessage,
   buildDailyMessage,
   describeWatchLine,
+  describeWatchLines,
   findReturnDepot,
   handleReturnWatchRoute,
   hasArrived,
@@ -576,10 +577,12 @@ describe("sendHourlyIfDue (今日だけ 1 時間ごと、1 台ずつ)", () => {
     expect(sent).toHaveLength(1);
     const row = (await listActiveWatches(db, COMP)).find((w) => w.id === a)!;
     expect(sent[0]).toBe(buildHourlyMessage(row, at("2026-12-04T01:05:00Z")));
-    expect(sent[0].split("\n").slice(0, 3)).toEqual([
+    expect(sent[0].split("\n")).toEqual([
       "架空100か3001 架空　太郎: 帰着は推定できません (位置も卸地も不明)",
       "",
       "【帰着予定】12/4 10:05 時点",
+      "北九州営業所 ← 架空100か3001 架空　太郎",
+      "推定できません (位置も卸地も不明)",
     ]);
     expect(sent[0]).toContain("架空100か3001");
     expect(sent[0]).not.toContain("架空100か3002");
@@ -708,5 +711,28 @@ describe("nearestOutlook (1 時間ごとの 1 行目)", () => {
     expect(nearestOutlook(watchRow({ eta_json: etaJson({}) }))).toBe("12/7 14:00 頃 北九州営業所に帰着見込み");
     expect(nearestOutlook(watchRow({ eta_json: etaJson({ eta: null }) }))).toBe("帰着は推定できません (位置も卸地も不明)");
     expect(nearestOutlook(watchRow({ depot_key: "nowhere", eta_json: etaJson({}) }))).toBe("12/7 14:00 頃 nowhereに帰着見込み");
+  });
+});
+
+describe("describeWatchLines (1 時間ごとの詳細、項目ごとに 1 行)", () => {
+  it("見出し → 帰着予定 → 寄る見込み → 積置休み → 帰庫予定 → 変更 を 1 行ずつ。1 行版と同じ項目", () => {
+    const eta = JSON.stringify({
+      basis: "last_delivery", eta: "2026-12-07T05:38:00.000Z", etaDate: "2026-12-07", straightKm: 100,
+      lastDelivery: { date: "2026-12-07", area: "架空県" }, plannedReturnDate: "2026-12-08", mismatchDays: 1,
+      stopover: { depotEta: "2026-12-05T10:11:00.000Z", reason: "weekend", nextDelivery: { date: "2026-12-07", area: "架空県" } },
+      stockRestDates: ["2026-12-06"],
+    });
+    const row = watchRow({ eta_json: eta, eta_date: "2026-12-07", prev_eta_date: "2026-12-06" });
+    expect(describeWatchLines(row).split("\n")).toEqual([
+      "北九州営業所 ← 架空100か3001 架空　太郎",
+      "12/7 14:38 頃 (12/7 架空県 卸し後)",
+      "[途中 12/5 19:11 頃 北九州営業所に寄る見込み (土日祝、12/7 架空県 卸しの前)]",
+      "[積置休み 12/6]",
+      "[帰庫予定 12/8 / +1日ずれ]",
+      "※変更 12/6→12/7",
+    ]);
+    expect(describeWatchLine(row)).toBe(
+      describeWatchLines(row).split("\n")[0] + ": " + describeWatchLines(row).split("\n").slice(1).join(" "),
+    );
   });
 });
