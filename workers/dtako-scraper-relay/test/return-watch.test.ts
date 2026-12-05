@@ -578,7 +578,10 @@ describe("sendHourlyIfDue (今日だけ 1 時間ごと、1 台ずつ)", () => {
     const row = (await listActiveWatches(db, COMP)).find((w) => w.id === a)!;
     expect(sent[0]).toBe(buildHourlyMessage(row, at("2026-12-04T01:05:00Z")));
     expect(sent[0].split("\n")).toEqual([
-      "架空100か3001 架空　太郎: 帰着は推定できません (位置も卸地も不明)",
+      "架空100か3001",
+      "架空　太郎",
+      "時刻不明",
+      "帰着は推定できません (位置も卸地も不明)",
       "",
       "【帰着予定】12/4 10:05 時点",
       "北九州営業所 ← 架空100か3001 架空　太郎",
@@ -703,15 +706,21 @@ describe("nearestOutlook (1 時間ごとの 1 行目)", () => {
   const etaJson = (over: Record<string, unknown>) =>
     JSON.stringify({ basis: "last_delivery", eta: "2026-12-07T05:00:00.000Z", etaDate: "2026-12-07", straightKm: 100, lastDelivery: null, plannedReturnDate: null, mismatchDays: null, ...over });
   const stop = (depotEta: string) => ({ depotEta, reason: "weekend", nextDelivery: { date: "2026-12-07", area: "架空県" } });
-  it("寄っている最中 > 寄る見込み (帰着より先) > 帰着 > 推定なし", () => {
-    expect(nearestOutlook(watchRow({ stopover_at: "2026-12-04T23:50:00.000Z", eta_json: etaJson({}) }))).toBe("北九州営業所に寄っています (12/5 08:50〜)");
-    expect(nearestOutlook(watchRow({ eta_json: etaJson({ stopover: stop("2026-12-05T10:17:00.000Z") }) }))).toBe("12/5 19:17 頃 北九州営業所に寄る見込み");
+  it("寄っている最中 > 寄る見込み (帰着より先) > 帰着 > 推定なし。時刻と中身を分けて返す", () => {
+    expect(nearestOutlook(watchRow({ stopover_at: "2026-12-04T23:50:00.000Z", eta_json: etaJson({}) }))).toEqual({ time: "12/5 08:50〜", text: "北九州営業所に寄っています" });
+    expect(nearestOutlook(watchRow({ eta_json: etaJson({ stopover: stop("2026-12-05T10:17:00.000Z") }) }))).toEqual({ time: "12/5 19:17 頃", text: "北九州営業所に寄る見込み" });
     // 寄る見込みが帰着より後なら帰着を出す
-    expect(nearestOutlook(watchRow({ eta_json: etaJson({ stopover: stop("2026-12-08T00:00:00.000Z") }) }))).toBe("12/7 14:00 頃 北九州営業所に帰着見込み");
-    expect(nearestOutlook(watchRow({ eta_json: etaJson({}) }))).toBe("12/7 14:00 頃 北九州営業所に帰着見込み");
-    expect(nearestOutlook(watchRow({ eta_json: etaJson({ eta: null }) }))).toBe("帰着は推定できません (位置も卸地も不明)");
-    expect(nearestOutlook(watchRow({ depot_key: "nowhere", eta_json: etaJson({}) }))).toBe("12/7 14:00 頃 nowhereに帰着見込み");
+    expect(nearestOutlook(watchRow({ eta_json: etaJson({ stopover: stop("2026-12-08T00:00:00.000Z") }) }))).toEqual({ time: "12/7 14:00 頃", text: "北九州営業所に帰着見込み" });
+    expect(nearestOutlook(watchRow({ eta_json: etaJson({}) }))).toEqual({ time: "12/7 14:00 頃", text: "北九州営業所に帰着見込み" });
+    expect(nearestOutlook(watchRow({ eta_json: etaJson({ eta: null }) }))).toEqual({ time: "時刻不明", text: "帰着は推定できません (位置も卸地も不明)" });
+    expect(nearestOutlook(watchRow({ depot_key: "nowhere", eta_json: etaJson({}) })).text).toBe("nowhereに帰着見込み");
   });
+  it("1 時間ごとの先頭は 車両 / 乗務員 / 時刻 / 見込み の 4 行。乗務員が空なら「乗務員なし」、車名が無ければ車輌C", () => {
+    const head = (over: Partial<ReturnWatchRow>) => buildHourlyMessage(watchRow({ eta_json: etaJson({}), ...over }), NOW).split("\n").slice(0, 5);
+    expect(head({})).toEqual(["架空100か3001", "架空　太郎", "12/7 14:00 頃", "北九州営業所に帰着見込み", ""]);
+    expect(head({ vehicle_name: null, driver_name: null }).slice(0, 2)).toEqual(["3001", "乗務員なし"]);
+  });
+
 });
 
 describe("describeWatchLines (1 時間ごとの詳細、項目ごとに 1 行)", () => {
