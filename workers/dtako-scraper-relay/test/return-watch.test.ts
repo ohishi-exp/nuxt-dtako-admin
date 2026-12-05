@@ -14,8 +14,8 @@ import {
   parseIchibanTrips,
   refreshReturnWatches,
   RETURN_DEPOTS,
+  buildHourlyMessage,
   sendHourlyIfDue,
-  setHourlyNotify,
   toVehicleSnapshots,
   type RefreshDeps,
   type ReturnWatchRow,
@@ -57,7 +57,7 @@ function snap(over: Partial<VehicleSnapshot>): VehicleSnapshot {
 
 let db: SqliteD1;
 beforeEach(async () => {
-  db = await openSqliteD1(["0023_create_return_watch.sql", "0024_return_watch_departed_at.sql", "0025_return_watch_stopover_at.sql", "0026_return_hourly_notify.sql"]);
+  db = await openSqliteD1(["0023_create_return_watch.sql", "0024_return_watch_departed_at.sql", "0025_return_watch_stopover_at.sql", "0026_return_hourly_notify.sql", "0027_return_watch_hourly_per_vehicle.sql"]);
 });
 
 function seedWatch(over: Partial<ReturnWatchRow> = {}): number {
@@ -77,6 +77,8 @@ function seedWatch(over: Partial<ReturnWatchRow> = {}): number {
     eta_updated_at: null,
     departed_at: null,
     stopover_at: null,
+    hourly_until: null,
+    hourly_sent_at: null,
     ...over,
   };
   db.exec(
@@ -90,7 +92,7 @@ function watchRow(over: Partial<ReturnWatchRow> = {}): ReturnWatchRow {
   return {
     id: 1, comp_id: COMP, vehicle_cd: "3001", vehicle_name: "架空100か3001", driver_code: "9001", driver_name: "架空　太郎",
     depot_key: "kitakyushu", status: "active", created_at: "", ended_at: null, eta_json: null, eta_date: null,
-    prev_eta_date: null, eta_updated_at: null, departed_at: null, stopover_at: null, ...over,
+    prev_eta_date: null, eta_updated_at: null, departed_at: null, stopover_at: null, hourly_until: null, hourly_sent_at: null, ...over,
   };
 }
 
@@ -522,76 +524,93 @@ describe("handleReturnWatchRoute", () => {
     expect((await call("PUT")).status).toBe(405);
   });
 
-  it("PUT ?hourly=on|off で今日だけ 1 時間ごとを入れる / 止める。GET の hourly_today に出る (comp で区切る)", async () => {
-    expect((await call("GET")).body).toMatchObject({ hourly_today: false });
-    expect(await call("PUT", undefined, "?hourly=on")).toEqual({ status: 200, body: { ok: true, hourly_today: true } });
-    expect((await call("GET")).body).toMatchObject({ hourly_today: true });
-    expect(db.rows("SELECT comp_id, until_date FROM return_hourly_notify")).toEqual([{ comp_id: COMP, until_date: "2026-12-04" }]);
-    const other = await handleReturnWatchRoute(db, "33333333", "GET", url(), async () => null, NOW);
-    expect(other.body).toMatchObject({ hourly_today: false });
+  it("GET の各行に営業所を省いた line_body を付ける", async () => {
+    seedWatch();
+    const body = (await call("GET")).body as { watches: { line: string; line_body: string }[] };
+    expect(body.watches[0].line.startsWith("北九州営業所 ← ")).toBe(true);
+    expect(body.watches[0].line_body).toBe(body.watches[0].line.replace("北九州営業所 ← ", ""));
+  });
+
+  it("PUT ?id=&hourly=on|off でその 1 台を今日だけ 1 時間ごとにする。GET の各行の hourly_today に出る", async () => {
+    const id = seedWatch();
+    const id2 = seedWatch({ vehicle_cd: "3002" });
+    const other = seedWatch({ comp_id: "22222222" });
+    const flags = async (at = NOW) => {
+      const r = await handleReturnWatchRoute(db, COMP, "GET", url(), async () => null, at);
+      return (r.body as { watches: { id: number; hourly_today: boolean }[] }).watches.map((w) => [w.id, w.hourly_today]);
+    };
+    expect(await flags()).toEqual([[id, false], [id2, false]]);
+    expect(await call("PUT", undefined, `?id=${id}&hourly=on`)).toEqual({ status: 200, body: { ok: true, hourly_today: true } });
+    expect(await flags()).toEqual([[id, true], [id2, false]]);
+    expect(db.rows("SELECT hourly_until FROM return_watches WHERE id = ?", id)).toEqual([{ hourly_until: "2026-12-04" }]);
     // 翌日は自然に false
-    const tomorrow = await handleReturnWatchRoute(db, COMP, "GET", url(), async () => null, new Date("2026-12-04T15:00:00Z"));
-    expect(tomorrow.body).toMatchObject({ hourly_today: false });
-    expect(await call("PUT", undefined, "?hourly=off")).toEqual({ status: 200, body: { ok: true, hourly_today: false } });
-    expect((await call("GET")).body).toMatchObject({ hourly_today: false });
-    expect((await call("PUT", undefined, "?hourly=yes")).status).toBe(400);
+    expect(await flags(new Date("2026-12-04T15:00:00Z"))).toEqual([[id, false], [id2, false]]);
+    expect(await call("PUT", undefined, `?id=${id}&hourly=off`)).toEqual({ status: 200, body: { ok: true, hourly_today: false } });
+    expect(await flags()).toEqual([[id, false], [id2, false]]);
+    expect((await call("PUT", undefined, `?id=${id}&hourly=yes`)).status).toBe(400);
+    expect((await call("PUT", undefined, "?id=x&hourly=on")).status).toBe(400);
+    expect((await call("PUT", undefined, `?id=${other}&hourly=on`)).status).toBe(404);
   });
 });
 
-describe("sendHourlyIfDue (今日だけ 1 時間ごと)", () => {
+describe("sendHourlyIfDue (今日だけ 1 時間ごと、1 台ずつ)", () => {
   const at = (iso: string) => new Date(iso);
   let sent: string[];
   const notify = async (text: string) => {
     sent.push(text);
   };
+  const on = (id: number, date = "2026-12-04") => db.exec(`UPDATE return_watches SET hourly_until = '${date}' WHERE id = ${id}`);
   beforeEach(() => {
     sent = [];
   });
 
-  it("入れていなければ送らない", async () => {
-    seedWatch();
-    expect(await sendHourlyIfDue(db, COMP, NOW, notify)).toBe(false);
-    expect(sent).toEqual([]);
-  });
-
-  it("入れた後の最初の tick で送り、同じ時のうちは送らず、時が変わればまた送る", async () => {
-    seedWatch();
-    await setHourlyNotify(db, COMP, true, NOW);
-    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T01:05:00Z"), notify)).toBe(true);
-    expect(sent[0].split("\n")[0]).toBe("【帰着予定】12/4 10:05 時点 (1 台)");
-    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T01:55:00Z"), notify)).toBe(false);
-    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T02:00:00Z"), notify)).toBe(true);
-    expect(sent.map((t) => t.split("\n")[0])).toEqual(["【帰着予定】12/4 10:05 時点 (1 台)", "【帰着予定】12/4 11:00 時点 (1 台)"]);
-    // 入れ直しても同じ時には 2 通目を送らない
-    await setHourlyNotify(db, COMP, true, at("2026-12-04T02:30:00Z"));
-    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T02:30:00Z"), notify)).toBe(false);
-  });
-
-  it("日付 (JST) が変われば止まる。止めればその日でも送らない", async () => {
-    seedWatch();
-    await setHourlyNotify(db, COMP, true, NOW);
-    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T15:00:00Z"), notify)).toBe(false); // 12/5 0:00 JST
-    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T14:50:00Z"), notify)).toBe(true); // 12/4 23:50 JST
-    await setHourlyNotify(db, COMP, false, NOW);
-    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T14:55:00Z"), notify)).toBe(false);
+  it("入れた台だけを 1 台 1 通で送る。入れていない台・終わった台は送らない", async () => {
+    const a = seedWatch();
+    seedWatch({ vehicle_cd: "3002", vehicle_name: "架空100か3002" });
+    const ended = seedWatch({ vehicle_cd: "3003", status: "ended" });
+    on(a);
+    on(ended);
+    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T01:05:00Z"), notify)).toEqual({ sent: 1, errors: [] });
     expect(sent).toHaveLength(1);
+    const row = (await listActiveWatches(db, COMP)).find((w) => w.id === a)!;
+    expect(sent[0]).toBe(buildHourlyMessage(row, at("2026-12-04T01:05:00Z")));
+    expect(sent[0].split("\n")[0]).toBe("【帰着予定】12/4 10:05 時点");
+    expect(sent[0]).toContain("架空100か3001");
+    expect(sent[0]).not.toContain("架空100か3002");
   });
 
-  it("監視中が 0 台なら送らず、その時はもう見ない", async () => {
-    await setHourlyNotify(db, COMP, true, NOW);
-    expect(await sendHourlyIfDue(db, COMP, NOW, notify)).toBe(false);
-    expect(sent).toEqual([]);
-    expect(db.rows("SELECT last_sent_at FROM return_hourly_notify")).toEqual([{ last_sent_at: NOW.toISOString() }]);
+  it("同じ時のうちは送らず、時が変われば送る", async () => {
+    const a = seedWatch();
+    on(a);
+    expect((await sendHourlyIfDue(db, COMP, at("2026-12-04T01:05:00Z"), notify)).sent).toBe(1);
+    expect((await sendHourlyIfDue(db, COMP, at("2026-12-04T01:55:00Z"), notify)).sent).toBe(0);
+    expect((await sendHourlyIfDue(db, COMP, at("2026-12-04T02:00:00Z"), notify)).sent).toBe(1);
+    expect(sent).toHaveLength(2);
   });
 
-  it("送れなかったら時刻を書かず、次の tick でやり直す", async () => {
-    seedWatch();
-    await setHourlyNotify(db, COMP, true, NOW);
-    await expect(
-      sendHourlyIfDue(db, COMP, NOW, async () => {
-        throw new Error("LINE WORKS 失敗");
+  it("日付 (JST) が変われば止まる", async () => {
+    const a = seedWatch();
+    on(a);
+    expect((await sendHourlyIfDue(db, COMP, at("2026-12-04T15:00:00Z"), notify)).sent).toBe(0); // 12/5 0:00 JST
+    expect((await sendHourlyIfDue(db, COMP, at("2026-12-04T14:50:00Z"), notify)).sent).toBe(1); // 12/4 23:50 JST
+  });
+
+  it("送れなかった台は時刻を書かず次の tick でやり直す。他の台は続ける", async () => {
+    const a = seedWatch();
+    const b = seedWatch({ vehicle_cd: "3002", vehicle_name: "架空100か3002" });
+    on(a);
+    on(b);
+    const flaky = async (text: string) => {
+      if (text.includes("架空100か3001")) throw new Error("LINE WORKS 失敗");
+      sent.push(text);
+    };
+    expect(await sendHourlyIfDue(db, COMP, NOW, flaky)).toEqual({ sent: 1, errors: ["3001: LINE WORKS 失敗"] });
+    expect(
+      await sendHourlyIfDue(db, COMP, NOW, async () => {
+        throw "文字列";
       }),
-    ).rejects.toThrow("LINE WORKS 失敗");
-    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T01:10:00Z"), notify)).toBe(true);
+    ).toEqual({ sent: 0, errors: ["3001: 文字列"] });
+    expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T01:10:00Z"), notify)).toEqual({ sent: 1, errors: [] });
+    expect(sent.at(-1)).toContain("架空100か3001");
   });
 });
