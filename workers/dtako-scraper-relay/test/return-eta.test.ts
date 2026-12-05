@@ -7,6 +7,7 @@ import {
   findPlannedReturnDate,
   findStockRestDates,
   forecastStopover,
+  legKm,
   isDayOff,
   jstDate,
   selectOwnRows,
@@ -291,6 +292,43 @@ describe("forecastStopover (営業所に途中で寄る見込み)", () => {
     expect(forecastStopover({ ...base, next: null })).toBeNull();
     expect(forecastStopover({ ...base, position: null, next: cargo("2026-12-07") })).toBeNull();
     expect(forecastStopover({ ...base, nextPoint: null, next: cargo("2026-12-07") })).toBeNull();
+  });
+});
+
+describe("legKm (本州と九州をまたぐと関門を通す)", () => {
+  const KANMON: LatLng = { lat: 33.96, lng: 130.96 };
+  const HONSHU: LatLng = { lat: 34.47, lng: 132.59 }; // 広島の山あい
+  const KYUSHU_NORTH: LatLng = { lat: 33.89, lng: 130.68 }; // 北九州
+  const KYUSHU_SOUTH: LatLng = { lat: 32.79, lng: 130.74 }; // 熊本
+  const HONSHU_WEST_TIP: LatLng = { lat: 33.95, lng: 131.25 }; // 宇部 (緯度 34 未満でも本州)
+  const via = (a: LatLng, b: LatLng) => (haversineKm(a, KANMON) as number) + (haversineKm(KANMON, b) as number);
+
+  it("同じ島どうしは直線のまま", () => {
+    expect(legKm(KYUSHU_NORTH, KYUSHU_SOUTH)).toBe(haversineKm(KYUSHU_NORTH, KYUSHU_SOUTH));
+    expect(legKm(HONSHU, HONSHU_WEST_TIP)).toBe(haversineKm(HONSHU, HONSHU_WEST_TIP));
+  });
+  it("本州と九州をまたぐと関門を経由する (直線より長い)", () => {
+    expect(legKm(HONSHU, KYUSHU_SOUTH)).toBe(via(HONSHU, KYUSHU_SOUTH));
+    expect(legKm(HONSHU_WEST_TIP, KYUSHU_SOUTH)).toBe(via(HONSHU_WEST_TIP, KYUSHU_SOUTH));
+    expect(legKm(HONSHU, KYUSHU_SOUTH)).toBeGreaterThan(haversineKm(HONSHU, KYUSHU_SOUTH) as number);
+  });
+  it("広島 → 北九州の営業所 → 熊本卸しは、土曜に寄る見込みになる (直線だと寄り道 56km で外れていた)", () => {
+    const input = {
+      now: new Date("2026-12-05T06:10:00Z"), // 12/5 (土) 15:10
+      depot: KYUSHU_NORTH,
+      position: HONSHU,
+      next: row({ delivery_date: "2026-12-07", dest_area_name: AREA_A }),
+      nextPoint: KYUSHU_SOUTH,
+      stockRestDates: [] as string[],
+      params: DEFAULT_RETURN_ETA_PARAMS,
+    };
+    expect(forecastStopover(input)?.reason).toBe("weekend");
+    // 対照: 直線の寄り道は基準 (30km) を超える
+    const straightDetour =
+      (haversineKm(HONSHU, KYUSHU_NORTH) as number) +
+      (haversineKm(KYUSHU_NORTH, KYUSHU_SOUTH) as number) -
+      (haversineKm(HONSHU, KYUSHU_SOUTH) as number);
+    expect(straightDetour).toBeGreaterThan(DEFAULT_RETURN_ETA_PARAMS.stopoverMaxDetourKm);
   });
 });
 
