@@ -507,26 +507,29 @@ export function isHourlyDue(row: Pick<ReturnWatchRow, "hourly_until" | "hourly_s
   return row.hourly_sent_at === null || jstHourKey(new Date(row.hourly_sent_at)) !== jstHourKey(now);
 }
 
-/** 1 時間ごとの 1 通 (1 台ぶん)。 */
 /**
- * いちばん近い見込みを 1 文で (1 時間ごとの 1 行目。オーナー指示 2026-12-05)。
+ * いちばん近い見込み (1 時間ごとの先頭。オーナー指示 2026-12-05)。時刻と中身を分けて返す。
  * 営業所に寄っている最中ならそれ、寄る見込みが帰着より先ならそれ、どちらでもなければ帰着。
  */
-export function nearestOutlook(row: ReturnWatchRow): string {
+export function nearestOutlook(row: ReturnWatchRow): { time: string; text: string } {
   const depotName = findReturnDepot(row.depot_key)?.name ?? row.depot_key;
-  if (row.stopover_at !== null) return `${depotName}に寄っています (${jstMinute(row.stopover_at)}〜)`;
+  if (row.stopover_at !== null) return { time: `${jstMinute(row.stopover_at)}〜`, text: `${depotName}に寄っています` };
   const eta = parseEta(row);
-  if (eta === null || eta.eta === null) return "帰着は推定できません (位置も卸地も不明)";
+  if (eta === null || eta.eta === null) return { time: "時刻不明", text: "帰着は推定できません (位置も卸地も不明)" };
   if (eta.stopover && Date.parse(eta.stopover.depotEta) < Date.parse(eta.eta)) {
-    return `${jstMinute(eta.stopover.depotEta)} 頃 ${depotName}に寄る見込み`;
+    return { time: `${jstMinute(eta.stopover.depotEta)} 頃`, text: `${depotName}に寄る見込み` };
   }
-  return `${jstMinute(eta.eta)} 頃 ${depotName}に帰着見込み`;
+  return { time: `${jstMinute(eta.eta)} 頃`, text: `${depotName}に帰着見込み` };
 }
 
-/** 1 時間ごとの 1 通 (1 台ぶん)。1 行目にいちばん近い見込み、1 行空けて詳細 (項目ごとに 1 行)。 */
+/** 1 時間ごとの 1 通 (1 台ぶん)。車両 / 乗務員 / 時刻 / 見込み を 1 行ずつ、1 行空けて詳細 (項目ごとに 1 行)。 */
 export function buildHourlyMessage(row: ReturnWatchRow, now: Date): string {
+  const outlook = nearestOutlook(row);
   return [
-    `${whoOf(row)}: ${nearestOutlook(row)}`,
+    row.vehicle_name ?? row.vehicle_cd,
+    row.driver_name ?? "乗務員なし",
+    outlook.time,
+    outlook.text,
     "",
     `【帰着予定】${jstMinute(now.toISOString())} 時点`,
     describeWatchLines(row),
