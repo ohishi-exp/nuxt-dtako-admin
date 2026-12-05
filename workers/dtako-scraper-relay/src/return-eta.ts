@@ -210,7 +210,22 @@ function isTransportRow(row: IchibanTripRow): boolean {
   );
 }
 
-/** 今日以降の運送行のうち、納入年月日が最も遅いもの。 */
+/**
+ * この行より後に積んだ荷が既にあるか (積日が今日以前で、この行の積日より後の運送行)。
+ * あれば、この行の荷はもう卸したとみなす。一番星の納入年月日は予定のまま残ることがあり
+ * (2026-12-05: 愛知→福岡 納入 12/7 の後に、12/5 北九州積み→千葉 納入 12/7 が入っていた)、
+ * 納入日だけで並べると卸し済みの荷を「最後の卸」に取り違える。
+ */
+function supersededByLaterLoad(row: IchibanTripRow, rows: readonly IchibanTripRow[], today: string): boolean {
+  return rows.some(
+    (other) => isTransportRow(other) && other.sale_date > row.sale_date && other.sale_date <= today,
+  );
+}
+
+/**
+ * 今日以降の運送行のうち、最後に卸すもの。後から積んだ荷がある行 (`supersededByLaterLoad`) は
+ * 卸し済みとして除き、残りから納入年月日が最も遅いもの (同じ日なら積日が遅いもの) を選ぶ。
+ */
 export function findLastDelivery(
   rows: readonly IchibanTripRow[],
   today: string,
@@ -218,8 +233,15 @@ export function findLastDelivery(
   let last: IchibanTripRow | null = null;
   for (const row of rows) {
     if (!isTransportRow(row) || row.delivery_date === null) continue;
-    if (row.delivery_date < today) continue;
-    if (last === null || row.delivery_date > (last.delivery_date as string)) last = row;
+    if (row.delivery_date < today || supersededByLaterLoad(row, rows, today)) continue;
+    const lastDate = last?.delivery_date as string;
+    if (
+      last === null ||
+      row.delivery_date > lastDate ||
+      (row.delivery_date === lastDate && row.sale_date > last.sale_date)
+    ) {
+      last = row;
+    }
   }
   return last;
 }
@@ -258,7 +280,7 @@ export function findCargoOnBoard(
   let next: IchibanTripRow | null = null;
   for (const row of rows) {
     if (!isTransportRow(row) || row.delivery_date === null || row.sale_date > today) continue;
-    if (deliveryDoneAt(row, params) <= now) continue;
+    if (deliveryDoneAt(row, params) <= now || supersededByLaterLoad(row, rows, today)) continue;
     if (next === null || row.delivery_date < (next.delivery_date as string)) next = row;
   }
   return next;
