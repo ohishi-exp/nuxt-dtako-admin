@@ -84,6 +84,26 @@ describe("findLastDelivery", () => {
     ];
     expect(findLastDelivery(rows, "2026-12-04")).toBeNull();
   });
+  it("後から積んだ荷がある行は卸し済みとして除く。納入日が同じなら積日の遅い方", () => {
+    // 12/4 積み → 納入 12/7 (A) の後に、12/5 (今日) 積み → 納入 12/7 (B) がある
+    const rows = [
+      row({ sale_date: "2026-12-04", delivery_date: "2026-12-07", dest_area_name: AREA_A }),
+      row({ sale_date: "2026-12-05", delivery_date: "2026-12-07", dest_area_name: AREA_B }),
+    ];
+    expect(findLastDelivery(rows, "2026-12-05")?.dest_area_name).toBe(AREA_B);
+    // 対照: 後の積みが未来 (積日 > 今日) なら、まだ積んでいないので前の荷は残る。納入日の遅い方を選ぶ
+    const future = [
+      row({ sale_date: "2026-12-04", delivery_date: "2026-12-08", dest_area_name: AREA_A }),
+      row({ sale_date: "2026-12-06", delivery_date: "2026-12-07", dest_area_name: AREA_B }),
+    ];
+    expect(findLastDelivery(future, "2026-12-05")?.dest_area_name).toBe(AREA_A);
+    // 運行記録簿用の行は「後の積み」に数えない
+    const record = [
+      row({ sale_date: "2026-12-04", delivery_date: "2026-12-07", dest_area_name: AREA_A }),
+      row({ customer_code: "000002", sale_date: "2026-12-05", delivery_date: "2026-12-05" }),
+    ];
+    expect(findLastDelivery(record, "2026-12-05")?.dest_area_name).toBe(AREA_A);
+  });
   it("同じ日なら先に出た行を残す", () => {
     const rows = [
       row({ delivery_date: "2026-12-05", dest_area_name: AREA_A }),
@@ -224,6 +244,14 @@ describe("findCargoOnBoard / findStockRestDates / isDayOff", () => {
       row({ sale_date: "2026-12-01", delivery_date: "2026-12-03" }),
     ];
     expect(findCargoOnBoard(rows, NOW)?.dest_area_name).toBe(AREA_A);
+  });
+  it("後から積んだ荷があれば、前に積んだ荷は積んでいない (今積んでいるのは後の荷)", () => {
+    const now = new Date("2026-12-05T07:00:00Z"); // 12/5 16:00 JST
+    const rows = [
+      row({ sale_date: "2026-12-04", delivery_date: "2026-12-07", dest_area_name: AREA_A }),
+      row({ sale_date: "2026-12-05", delivery_date: "2026-12-07", dest_area_name: AREA_B }),
+    ];
+    expect(findCargoOnBoard(rows, now)?.dest_area_name).toBe(AREA_B);
   });
   it("今日卸す荷は、卸し終える時刻 (既定 12 時) を過ぎたら積んでいない", () => {
     const rows = [row({ delivery_date: "2026-12-04" })];
