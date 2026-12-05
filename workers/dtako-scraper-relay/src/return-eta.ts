@@ -180,6 +180,29 @@ export function travelMs(straightKm: number, params: ReturnEtaParams): number {
   return (driveHours + breaks + rests) * HOUR_MS;
 }
 
+/** 関門 (下関と門司の間)。本州と九州を陸路で行き来する車は必ずここを通る。 */
+const KANMON: LatLng = { lat: 33.96, lng: 130.96 };
+
+/**
+ * 九州 (陸路で関門を通らずに行ける側) か。緯度経度の箱でおおまかに分ける。
+ * 下関・宇部など関門の東側 (本州の西端) は九州の箱から外す。門司の一部が本州側に
+ * 入るが、関門のすぐそばなので距離はほとんど変わらない。
+ */
+function isKyushu(p: LatLng): boolean {
+  if (p.lat >= 34.0 || p.lng >= 131.95) return false;
+  return !(p.lat > 33.93 && p.lng > 130.86);
+}
+
+/**
+ * 2 点の間の道のりの目安 (km、直線ベース)。本州と九州をまたぐときは関門を経由させる。
+ * 直線のままだと海の上を通り、広島 → 熊本のような便で北九州の営業所が「寄り道」に見える
+ * (2026-12-05、直線だと寄り道 56km で、寄る見込みが出なかった)。
+ */
+export function legKm(a: LatLng, b: LatLng): number {
+  if (isKyushu(a) === isKyushu(b)) return haversineKm(a, b) as number;
+  return (haversineKm(a, KANMON) as number) + (haversineKm(KANMON, b) as number);
+}
+
 /** 運送行 (運行記録簿用でも請求のみでもない) か。 */
 function isTransportRow(row: IchibanTripRow): boolean {
   return (
@@ -286,9 +309,9 @@ export function forecastStopover(input: {
   const { now, depot, position, next, nextPoint, params } = input;
   if (next === null || !isValidLatLng(position) || !isValidLatLng(nextPoint)) return null;
   // 3 点とも有効な座標なので haversineKm は null を返さない。
-  const toDepot = haversineKm(position, depot) as number;
-  const depotToNext = haversineKm(depot, nextPoint) as number;
-  const direct = haversineKm(position, nextPoint) as number;
+  const toDepot = legKm(position, depot);
+  const depotToNext = legKm(depot, nextPoint);
+  const direct = legKm(position, nextPoint);
   const detour = toDepot + depotToNext - direct;
   if (detour > Math.max(params.stopoverMaxDetourKm, direct * params.stopoverMaxDetourRatio)) return null;
 
