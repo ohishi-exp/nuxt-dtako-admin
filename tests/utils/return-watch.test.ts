@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { filterVehicles, groupWatchesByDepot, guessDepotKey, osmEmbedUrl, vehicleLatLng, type ReturnWatchEntry, type ReturnWatchVehicle } from '~/utils/return-watch'
+import { filterVehicles, groupWatchesByDepot, guessDepotKey, osmEmbedUrl, tripBadge, vehicleLatLng, type ReturnWatchTrip, type ReturnWatchEntry, type ReturnWatchVehicle } from '~/utils/return-watch'
 
 // 車両・乗務員は架空。
 const v = (over: Partial<ReturnWatchVehicle>): ReturnWatchVehicle => ({
@@ -89,5 +89,19 @@ describe('osmEmbedUrl', () => {
     expect(osmEmbedUrl({ lat: 34.5, lng: 133.5 })).toBe(
       'https://www.openstreetmap.org/export/embed.html?bbox=133.42000,34.42000,133.58000,34.58000&layer=mapnik&marker=34.50000,133.50000',
     )
+  })
+})
+
+describe('tripBadge', () => {
+  const t = (over: Partial<ReturnWatchTrip>): ReturnWatchTrip => ({
+    sale_date: '2026-12-04', delivery_date: null, customer_name: '', origin: '', dest: '', item_name: '', quantity: '', driver_name: '',
+    kind: 'transport', role: null, ...over,
+  })
+  it('役割を先に、なければ行の種類', () => {
+    expect(tripBadge(t({ role: 'last', kind: 'record' }))).toBe('最後の卸')
+    expect(tripBadge(t({ role: 'cargo' }))).toBe('積んでいる荷')
+    expect(tripBadge(t({ kind: 'record' }))).toBe('運行記録簿')
+    expect(tripBadge(t({ kind: 'billing' }))).toBe('請求のみ')
+    expect(tripBadge(t({}))).toBe('')
   })
 })

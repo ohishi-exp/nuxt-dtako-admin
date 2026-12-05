@@ -134,3 +134,33 @@ export function osmEmbedUrl(p: { lat: number, lng: number }, span = 0.08): strin
   const bbox = [p.lng - span, p.lat - span, p.lng + span, p.lat + span].map(f).join(',')
   return `https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${f(p.lat)},${f(p.lng)}`
 }
+
+/** 一番星のモーダルの 1 行 (relay `GET /restraint-api/return-watch/trips?id=`)。 */
+export interface ReturnWatchTrip {
+  sale_date: string
+  delivery_date: string | null
+  customer_name: string
+  origin: string
+  dest: string
+  item_name: string
+  quantity: string
+  driver_name: string
+  kind: 'transport' | 'record' | 'billing'
+  role: 'last' | 'cargo' | null
+}
+
+export interface ReturnWatchTrips {
+  rows: ReturnWatchTrip[]
+  /** 同じ車輌C の別の車 (枝番違い) として外した行数 */
+  excluded: number
+  note?: string
+}
+
+/** 行の扱いを短い札で (推定での役割 > 行の種類)。 */
+export function tripBadge(t: ReturnWatchTrip): string {
+  if (t.role === 'last') return '最後の卸'
+  if (t.role === 'cargo') return '積んでいる荷'
+  if (t.kind === 'record') return '運行記録簿'
+  if (t.kind === 'billing') return '請求のみ'
+  return ''
+}

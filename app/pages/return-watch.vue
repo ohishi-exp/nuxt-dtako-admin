@@ -6,7 +6,7 @@ import { currentAccessToken, getViewerComps } from '~/utils/api'
 import { describeCaughtError } from '~/utils/api-error'
 import { b64urlUtf8 } from '~/composables/useTheearthSession'
 import { dtakoCompDisplay, pickViewerComp, viewerCompOptions } from '~/utils/dtako-comps'
-import { filterVehicles, groupWatchesByDepot, guessDepotKey, osmEmbedUrl, vehicleLatLng, type ReturnWatchEntry, type ReturnWatchVehicle, type ReturnWatchView } from '~/utils/return-watch'
+import { filterVehicles, groupWatchesByDepot, guessDepotKey, osmEmbedUrl, tripBadge, vehicleLatLng, type ReturnWatchEntry, type ReturnWatchTrips, type ReturnWatchVehicle, type ReturnWatchView } from '~/utils/return-watch'
 
 const VIEWER_COMP_STORAGE_KEY = 'return-watch-viewer-comp'
 const RESTRAINT_VIEWER_COMP_STORAGE_KEY = 'restraint-viewer-comp'
@@ -144,6 +144,31 @@ const locationPoint = computed(() => vehicleLatLng(locationVehicle.value))
 const mapEmbedUrl = computed(() => locationPoint.value ? osmEmbedUrl(locationPoint.value) : '')
 const mapLinkUrl = computed(() => locationPoint.value ? `https://www.google.com/maps?q=${locationPoint.value.lat},${locationPoint.value.lng}` : '')
 
+// 一番星のモーダル (推定と同じ口・同じ枝番で relay が引き直す)
+const tripsOf = ref<ReturnWatchEntry | null>(null)
+const trips = ref<ReturnWatchTrips | null>(null)
+const tripsError = ref('')
+const tripsOpen = computed({
+  get: () => tripsOf.value !== null,
+  set: (open: boolean) => { if (!open) tripsOf.value = null },
+})
+
+async function openTrips(w: ReturnWatchEntry) {
+  tripsOf.value = w
+  trips.value = null
+  tripsError.value = ''
+  try {
+    trips.value = await $fetch<ReturnWatchTrips>(`/restraint-api/return-watch/trips?id=${w.id}`, { headers: authHeaders() })
+  }
+  catch (e) {
+    tripsError.value = describeCaughtError(e, 'モーダルを閉じて「一番星」をもう一度押してください')
+  }
+}
+
+function md(date: string | null): string {
+  return date ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : '-'
+}
+
 function changeComp(comp: string) {
   viewerComp.value = comp
   localStorage.setItem(VIEWER_COMP_STORAGE_KEY, comp)
@@ -230,6 +255,9 @@ onMounted(async () => {
             <div class="flex shrink-0 gap-2">
               <UButton size="xs" variant="outline" icon="i-lucide-map-pin" @click="locationOf = w">
                 現在地
+              </UButton>
+              <UButton size="xs" variant="outline" icon="i-lucide-list" @click="openTrips(w)">
+                一番星
               </UButton>
               <UButton
                 size="xs"
@@ -332,6 +360,58 @@ onMounted(async () => {
               <iframe :src="mapEmbedUrl" class="h-80 w-full rounded border-0" loading="lazy" referrerpolicy="no-referrer" title="現在地の地図" />
               <a :href="mapLinkUrl" target="_blank" rel="noopener" class="text-blue-500 hover:underline">Google マップで開く</a>
             </template>
+          </template>
+        </div>
+      </template>
+    </UModal>
+    <UModal v-model:open="tripsOpen" :title="`一番星 — ${tripsOf?.vehicle_name ?? tripsOf?.vehicle_cd ?? ''} ${tripsOf?.driver_name ?? ''}`" :ui="{ content: 'sm:max-w-4xl' }">
+      <template #body>
+        <div class="space-y-2 text-sm">
+          <UAlert v-if="tripsError" color="error" variant="subtle" :description="tripsError" />
+          <p v-else-if="!trips" class="text-gray-500">
+            読み込み中…
+          </p>
+          <template v-else>
+            <p class="text-xs text-gray-500">
+              推定に使っている運転日報明細 (今日の 3 日前〜21 日後、積日順)。「最後の卸」から営業所へ戻る時刻を、「積んでいる荷」から途中で営業所に寄るかを推定しています。
+              <span v-if="trips.excluded > 0">同じ車輌C の別の車の行 {{ trips.excluded }} 件は外しています。</span>
+              <span v-if="trips.note">{{ trips.note }}</span>
+            </p>
+            <p v-if="trips.rows.length === 0" class="text-gray-500">
+              行がありません。
+            </p>
+            <table v-else class="w-full text-xs">
+              <thead class="text-left text-gray-500">
+                <tr>
+                  <th class="py-1">
+                    積日
+                  </th>
+                  <th>納入日</th>
+                  <th>発 → 着</th>
+                  <th>得意先</th>
+                  <th>品名</th>
+                  <th>数量</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(t, i) in trips.rows" :key="i" class="border-t dark:border-gray-700" :class="t.kind === 'transport' ? '' : 'text-gray-500'">
+                  <td class="py-1">
+                    {{ md(t.sale_date) }}
+                  </td>
+                  <td>{{ md(t.delivery_date) }}</td>
+                  <td>{{ t.kind === 'transport' ? `${t.origin || '-'} → ${t.dest || '-'}` : '' }}</td>
+                  <td>{{ t.customer_name }}</td>
+                  <td>{{ t.item_name }}</td>
+                  <td>{{ t.quantity }}</td>
+                  <td>
+                    <UBadge v-if="tripBadge(t)" size="sm" :color="t.role ? 'primary' : 'neutral'" variant="subtle">
+                      {{ tripBadge(t) }}
+                    </UBadge>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </template>
         </div>
       </template>

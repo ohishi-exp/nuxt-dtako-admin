@@ -600,6 +600,7 @@ import {
 import {
   buildDailyMessage,
   handleReturnWatchRoute,
+  loadWatchTrips,
   listActiveWatches,
   refreshReturnWatches,
   RETURN_ETA_TARGET_VAR,
@@ -5772,6 +5773,18 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     if (url.pathname === "/restraint-api/return-watch/notify" && request.method === "POST") {
       return this.sendReturnEtaDaily(record!.compId, "manual");
     }
+    // 監視 1 台ぶんの一番星の行 (画面のモーダル)。読むだけ。comp は viewer 認可の record.compId だけ。
+    if (url.pathname === "/restraint-api/return-watch/trips" && request.method === "GET") {
+      if (!this.env.DTAKO_DB) return dvrJsonError(503, "DTAKO_DB が未設定です");
+      const out = await loadWatchTrips(
+        this.env.DTAKO_DB as unknown as ReturnWatchDb,
+        record!.compId,
+        url,
+        new Date(),
+        (path) => this.fetchIchibanJson(path),
+      );
+      return Response.json(out.body, { status: out.status });
+    }
     if (url.pathname === "/restraint-api/return-watch") {
       if (!this.env.DTAKO_DB) return dvrJsonError(503, "DTAKO_DB が未設定です");
       const out = await handleReturnWatchRoute(
@@ -7890,17 +7903,11 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
   /** 帰着予定の 10 分 tick (`return-watch.ts`)。監視対象が無ければ D1 に車両の写しを置くだけ。 */
   private async refreshReturnWatch(compId: string, rows: Record<string, unknown>[]): Promise<void> {
     if (!this.env.DTAKO_DB) return;
-    const ichiban = this.env.ICHIBAN_DB;
     try {
       const result = await refreshReturnWatches(
         {
           db: this.env.DTAKO_DB as unknown as ReturnWatchDb,
-          fetchIchiban: async (path) => {
-            if (!ichiban) throw new Error("ICHIBAN_DB binding が未設定です");
-            const res = await ichiban.fetch(new Request(`https://ichiban${path}`));
-            if (!res.ok) throw new Error(`一番星が HTTP ${res.status} を返しました`);
-            return res.json();
-          },
+          fetchIchiban: (path) => this.fetchIchibanJson(path),
           geocode: (area) => geocodeArea(area, (u, init) => fetch(u, init)),
           notify: (text) => this.sendReturnEtaText(text),
         },
@@ -7928,6 +7935,15 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     } catch (err) {
       console.error(JSON.stringify({ return_eta_hourly: "not_sent", comp_id: compId, error: describeUnknownError(err) }));
     }
+  }
+
+  /** 帰着予定の一番星 (運転日報明細) を引く。10 分 tick とモーダルの共通部分。 */
+  private async fetchIchibanJson(path: string): Promise<unknown> {
+    const ichiban = this.env.ICHIBAN_DB;
+    if (!ichiban) throw new Error("ICHIBAN_DB binding が未設定です");
+    const res = await ichiban.fetch(new Request(`https://ichiban${path}`));
+    if (!res.ok) throw new Error(`一番星が HTTP ${res.status} を返しました`);
+    return res.json();
   }
 
   /** 帰着予定の通知を 1 通。宛先未設定・secret 未設定は投げる (呼び手が記録する)。 */

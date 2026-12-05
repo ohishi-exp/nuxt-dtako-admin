@@ -9,6 +9,8 @@ import {
   ichibanTripsPath,
   ichibanVehicleCode,
   listActiveWatches,
+  loadWatchTrips,
+  nearestOutlook,
   loadVehicleSnapshot,
   parseDriverName,
   parseIchibanTrips,
@@ -574,7 +576,11 @@ describe("sendHourlyIfDue (今日だけ 1 時間ごと、1 台ずつ)", () => {
     expect(sent).toHaveLength(1);
     const row = (await listActiveWatches(db, COMP)).find((w) => w.id === a)!;
     expect(sent[0]).toBe(buildHourlyMessage(row, at("2026-12-04T01:05:00Z")));
-    expect(sent[0].split("\n")[0]).toBe("【帰着予定】12/4 10:05 時点");
+    expect(sent[0].split("\n").slice(0, 3)).toEqual([
+      "架空100か3001 架空　太郎: 帰着は推定できません (位置も卸地も不明)",
+      "",
+      "【帰着予定】12/4 10:05 時点",
+    ]);
     expect(sent[0]).toContain("架空100か3001");
     expect(sent[0]).not.toContain("架空100か3002");
   });
@@ -612,5 +618,95 @@ describe("sendHourlyIfDue (今日だけ 1 時間ごと、1 台ずつ)", () => {
     ).toEqual({ sent: 0, errors: ["3001: 文字列"] });
     expect(await sendHourlyIfDue(db, COMP, at("2026-12-04T01:10:00Z"), notify)).toEqual({ sent: 1, errors: [] });
     expect(sent.at(-1)).toContain("架空100か3001");
+  });
+});
+
+describe("loadWatchTrips (一番星のモーダル)", () => {
+  const url = (q: string) => new URL(`https://relay/restraint-api/return-watch/trips${q}`);
+  const t = (over: Record<string, unknown>) => ({
+    sale_date: "2026-12-04", delivery_date: "2026-12-07", customer_code: "100001", customer_name: " 架空商事 ",
+    origin_area_name: "架空県", origin: "架空県甲市", dest_area_name: "架空県乙市", dest: "架空県乙市丙町",
+    item_name: " 鋼材 ", quantity: 1, unit: "車", request_kind: "0", driver_code: "9001", driver_name: "架空　太郎",
+    vehicle_branch: "00", amount: 100000, ...over,
+  });
+  // NOW = 12/4 10:00 JST。12/3 積み (卸し済み 12/3) → 12/4 積み・12/7 卸し (積んでいる荷) → 12/8 積み・12/10 卸し (最後)
+  const data = [
+    t({ sale_date: "2026-12-08", delivery_date: "2026-12-10", dest: "", dest_area_name: "架空県丁市" }),
+    t({}),
+    t({ sale_date: "2026-12-03", delivery_date: "2026-12-03", origin: "", quantity: null, unit: "" }),
+    t({ customer_code: "000002", customer_name: "運行記録簿用", item_name: "積置休み", sale_date: "2026-12-05", delivery_date: "2026-12-05" }),
+    t({ request_kind: "1", sale_date: "2026-12-04", delivery_date: "2026-12-04" }),
+    t({ driver_code: "9999", vehicle_branch: "01", sale_date: "2026-12-04" }),
+    // 納入日の無い行は、同じ積日の中で先に並ぶ
+    t({ sale_date: "2026-12-08", delivery_date: "" }),
+    t({ sale_date: "2026-12-08", delivery_date: null }),
+  ];
+
+  it("推定と同じ口と枝番で引き、積日順に並べて最後の卸と積んでいる荷に印を付ける。金額は返さない", async () => {
+    const id = seedWatch();
+    const paths: string[] = [];
+    const r = await loadWatchTrips(db, COMP, url(`?id=${id}`), NOW, async (path) => {
+      paths.push(path);
+      return { data };
+    });
+    expect(paths).toEqual([ichibanTripsPath("3001", NOW)]);
+    expect(r.status).toBe(200);
+    const body = r.body as { rows: Record<string, unknown>[]; excluded: number };
+    expect(body.excluded).toBe(1);
+    expect(body.rows.map((x) => [x.sale_date, x.kind, x.role])).toEqual([
+      ["2026-12-03", "transport", null],
+      ["2026-12-04", "billing", null],
+      ["2026-12-04", "transport", "cargo"],
+      ["2026-12-05", "record", null],
+      ["2026-12-08", "transport", null],
+      ["2026-12-08", "transport", null],
+      ["2026-12-08", "transport", "last"],
+    ]);
+    expect(body.rows[2]).toEqual({
+      sale_date: "2026-12-04", delivery_date: "2026-12-07", customer_name: "架空商事", origin: "架空県甲市",
+      dest: "架空県乙市丙町", item_name: "鋼材", quantity: "1 車", driver_name: "架空　太郎", kind: "transport", role: "cargo",
+    });
+    // 発地・着地の詳細が空なら地域名、数量が無ければ空
+    expect(body.rows[0]).toMatchObject({ origin: "架空県", quantity: "" });
+    expect(body.rows[6]).toMatchObject({ dest: "架空県丁市", delivery_date: "2026-12-10" });
+    expect(body.rows[4].delivery_date).toBeNull();
+    expect(JSON.stringify(body)).not.toContain("100000");
+  });
+
+  it("入力不備・他社や終わった行は 4xx、一番星が引けなければ 502、車輌C が 4 桁にならなければ空", async () => {
+    const id = seedWatch();
+    const other = seedWatch({ comp_id: "22222222" });
+    const ended = seedWatch({ vehicle_cd: "3002", status: "ended" });
+    const ok = async () => ({ data });
+    expect((await loadWatchTrips(db, COMP, url("?id=x"), NOW, ok)).status).toBe(400);
+    expect((await loadWatchTrips(db, COMP, url(`?id=${other}`), NOW, ok)).status).toBe(404);
+    expect((await loadWatchTrips(db, COMP, url(`?id=${ended}`), NOW, ok)).status).toBe(404);
+    const failed = await loadWatchTrips(db, COMP, url(`?id=${id}`), NOW, async () => {
+      throw new Error("HTTP 503");
+    });
+    expect(failed).toEqual({ status: 502, body: { error: "一番星を引けませんでした: HTTP 503" } });
+    const failed2 = await loadWatchTrips(db, COMP, url(`?id=${id}`), NOW, async () => {
+      throw "x";
+    });
+    expect(failed2.body).toEqual({ error: "一番星を引けませんでした: x" });
+    const odd = seedWatch({ vehicle_cd: "架空" });
+    const r = await loadWatchTrips(db, COMP, url(`?id=${odd}`), NOW, ok);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ rows: [], excluded: 0 });
+  });
+});
+
+describe("nearestOutlook (1 時間ごとの 1 行目)", () => {
+  const etaJson = (over: Record<string, unknown>) =>
+    JSON.stringify({ basis: "last_delivery", eta: "2026-12-07T05:00:00.000Z", etaDate: "2026-12-07", straightKm: 100, lastDelivery: null, plannedReturnDate: null, mismatchDays: null, ...over });
+  const stop = (depotEta: string) => ({ depotEta, reason: "weekend", nextDelivery: { date: "2026-12-07", area: "架空県" } });
+  it("寄っている最中 > 寄る見込み (帰着より先) > 帰着 > 推定なし", () => {
+    expect(nearestOutlook(watchRow({ stopover_at: "2026-12-04T23:50:00.000Z", eta_json: etaJson({}) }))).toBe("北九州営業所に寄っています (12/5 08:50〜)");
+    expect(nearestOutlook(watchRow({ eta_json: etaJson({ stopover: stop("2026-12-05T10:17:00.000Z") }) }))).toBe("12/5 19:17 頃 北九州営業所に寄る見込み");
+    // 寄る見込みが帰着より後なら帰着を出す
+    expect(nearestOutlook(watchRow({ eta_json: etaJson({ stopover: stop("2026-12-08T00:00:00.000Z") }) }))).toBe("12/7 14:00 頃 北九州営業所に帰着見込み");
+    expect(nearestOutlook(watchRow({ eta_json: etaJson({}) }))).toBe("12/7 14:00 頃 北九州営業所に帰着見込み");
+    expect(nearestOutlook(watchRow({ eta_json: etaJson({ eta: null }) }))).toBe("帰着は推定できません (位置も卸地も不明)");
+    expect(nearestOutlook(watchRow({ depot_key: "nowhere", eta_json: etaJson({}) }))).toBe("12/7 14:00 頃 nowhereに帰着見込み");
   });
 });

@@ -26,6 +26,7 @@ import { plate4OfVehicleCd } from "./etc-card-register";
 import {
   estimateReturnEta,
   findCargoOnBoard,
+  findLastDelivery,
   isDayOff,
   jstDate,
   selectOwnRows,
@@ -493,8 +494,29 @@ export function isHourlyDue(row: Pick<ReturnWatchRow, "hourly_until" | "hourly_s
 }
 
 /** 1 時間ごとの 1 通 (1 台ぶん)。 */
+/**
+ * いちばん近い見込みを 1 文で (1 時間ごとの 1 行目。オーナー指示 2026-12-05)。
+ * 営業所に寄っている最中ならそれ、寄る見込みが帰着より先ならそれ、どちらでもなければ帰着。
+ */
+export function nearestOutlook(row: ReturnWatchRow): string {
+  const depotName = findReturnDepot(row.depot_key)?.name ?? row.depot_key;
+  if (row.stopover_at !== null) return `${depotName}に寄っています (${jstMinute(row.stopover_at)}〜)`;
+  const eta = parseEta(row);
+  if (eta === null || eta.eta === null) return "帰着は推定できません (位置も卸地も不明)";
+  if (eta.stopover && Date.parse(eta.stopover.depotEta) < Date.parse(eta.eta)) {
+    return `${jstMinute(eta.stopover.depotEta)} 頃 ${depotName}に寄る見込み`;
+  }
+  return `${jstMinute(eta.eta)} 頃 ${depotName}に帰着見込み`;
+}
+
+/** 1 時間ごとの 1 通 (1 台ぶん)。1 行目にいちばん近い見込み、1 行空けて詳細。 */
 export function buildHourlyMessage(row: ReturnWatchRow, now: Date): string {
-  return `【帰着予定】${jstMinute(now.toISOString())} 時点\n${describeWatchLine(row)}`;
+  return [
+    `${whoOf(row)}: ${nearestOutlook(row)}`,
+    "",
+    `【帰着予定】${jstMinute(now.toISOString())} 時点`,
+    describeWatchLine(row),
+  ].join("\n");
 }
 
 /**
@@ -686,6 +708,74 @@ function describe(err: unknown): string {
 // ---------------------------------------------------------------------------
 // 画面の口 (/restraint-api/return-watch)
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 一番星の行を画面のモーダルで見る (オーナー指示 2026-12-05「一番星もmodalでみれるようにして」)
+// ---------------------------------------------------------------------------
+
+/** モーダルに出す 1 行。金額は出さない (帰着の推定に使わないため)。 */
+export interface TripView {
+  sale_date: string;
+  delivery_date: string | null;
+  customer_name: string;
+  origin: string;
+  dest: string;
+  item_name: string;
+  quantity: string;
+  driver_name: string;
+  /** `transport` 運送 / `record` 運行記録簿用 (帰庫・積置休みなど) / `billing` 請求のみ */
+  kind: "transport" | "record" | "billing";
+  /** 推定での扱い。`last` 最後の卸 / `cargo` 今積んでいる荷 (両方なら `last`) */
+  role: "last" | "cargo" | null;
+}
+
+/**
+ * 監視 1 台ぶんの一番星の行を、推定と同じ口・同じ絞り込み (乗務員の枝番) で返す。
+ * `GET /restraint-api/return-watch/trips?id=`。comp は viewer 認可の値だけを渡すこと。
+ */
+export async function loadWatchTrips(
+  db: ReturnWatchDb,
+  compId: string,
+  url: URL,
+  now: Date,
+  fetchIchiban: (path: string) => Promise<unknown>,
+): Promise<RouteResult> {
+  const id = Number(url.searchParams.get("id"));
+  if (!Number.isSafeInteger(id) || id <= 0) return { status: 400, body: { error: "id (正の整数) が必要です" } };
+  const row = (await listActiveWatches(db, compId)).find((w) => w.id === id);
+  if (!row) return { status: 404, body: { error: "監視中の行が見つかりません" } };
+  const vehicle4 = ichibanVehicleCode(row.vehicle_cd);
+  if (vehicle4 === null) return { status: 200, body: { rows: [], excluded: 0, note: "車輌C が一番星の形 (4 桁) にならないため引けません" } };
+  let body: unknown;
+  try {
+    body = await fetchIchiban(ichibanTripsPath(vehicle4, now));
+  } catch (err) {
+    return { status: 502, body: { error: `一番星を引けませんでした: ${err instanceof Error ? err.message : String(err)}` } };
+  }
+  const parsed = parseIchibanTrips(body);
+  const raw = (body as { data: Record<string, unknown>[] }).data;
+  const own = new Set(selectOwnRows(parsed, row.driver_code));
+  const today = jstDate(now);
+  const last = findLastDelivery([...own], today);
+  const cargo = findCargoOnBoard([...own], now);
+  const rows: TripView[] = parsed
+    .map((p, i) => ({ p, r: raw[i] }))
+    .filter(({ p }) => own.has(p))
+    .sort((a, b) => a.p.sale_date.localeCompare(b.p.sale_date) || (a.p.delivery_date ?? "").localeCompare(b.p.delivery_date ?? ""))
+    .map(({ p, r }) => ({
+      sale_date: p.sale_date,
+      delivery_date: p.delivery_date,
+      customer_name: str(r.customer_name).trim(),
+      origin: str(r.origin).trim() || str(r.origin_area_name).trim(),
+      dest: str(r.dest).trim() || p.dest_area_name,
+      item_name: p.item_name.trim(),
+      quantity: [r.quantity, str(r.unit).trim()].filter((v) => v !== null && v !== undefined && v !== "").join(" "),
+      driver_name: str(r.driver_name).trim(),
+      kind: p.customer_code === "000002" ? "record" : p.request_kind === "1" ? "billing" : "transport",
+      role: p === last ? "last" : p === cargo ? "cargo" : null,
+    }));
+  return { status: 200, body: { rows, excluded: parsed.length - own.size } };
+}
 
 export interface RouteResult {
   status: number;
