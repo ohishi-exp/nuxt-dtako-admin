@@ -111,8 +111,8 @@ export async function confirmRunsFromTollCsv(
 
   const results: RunConfirmResult[] = [];
   for (const row of rows) {
-    const window = runSearchWindow(deps.now, effectiveRegistrationDate(row.registration_date, row.received_at));
-    const run = findRunForPlate(tolls, row.plate4, window);
+    const registrationDate = effectiveRegistrationDate(row.registration_date, row.received_at);
+    const run = findRunForPlate(tolls, row.plate4, runSearchWindow(deps.now, registrationDate), registrationDate);
     const base = { id: row.id, cardNumber: row.card_number };
     if (run.kind === "multiple") {
       const detail = `車両が複数一致 (車輌CD ${run.vehicleCds.join(", ")})`;

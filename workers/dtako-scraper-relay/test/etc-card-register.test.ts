@@ -13,6 +13,7 @@ import {
   decodeCsvBytes,
   effectiveRegistrationDate,
   extractPageError,
+  departedDateOfUnkoNo,
   findRunForPlate,
   isCardInputPage,
   isCardRegisterDonePage,
@@ -171,18 +172,18 @@ describe('findRunForPlate / countNonEtcRows / isRunDateUsable', () => {
       r('U7', '10001234', null),
       r('X1', '10009999', '2026-11-25'), // 別の車両
     ]
-    expect(findRunForPlate(rows, '1234', W)).toEqual({ kind: 'found', runDate: '2026-11-21', unkoNo: 'U3' })
-    expect(findRunForPlate([r('U2', '10001234', '2026-11-21'), r('U3', '10001234', '2026-11-21')], '1234', W)).toMatchObject({ unkoNo: 'U3' })
+    expect(findRunForPlate(rows, '1234', W, OLD_REG)).toEqual({ kind: 'found', runDate: '2026-11-21', unkoNo: 'U3' })
+    expect(findRunForPlate([r('U2', '10001234', '2026-11-21'), r('U3', '10001234', '2026-11-21')], '1234', W, OLD_REG)).toMatchObject({ unkoNo: 'U3' })
     expect(countNonEtcRows(rows)).toBe(1)
   })
 
   it('一致なし・範囲内の ETC 走行なし → none', () => {
-    expect(findRunForPlate([r('X', '10009999', '2026-11-20')], '1234', W)).toEqual({ kind: 'none' })
-    expect(findRunForPlate([r('U', '10001234', '2026-11-20', '2')], '1234', W)).toEqual({ kind: 'none' })
+    expect(findRunForPlate([r('X', '10009999', '2026-11-20')], '1234', W, OLD_REG)).toEqual({ kind: 'none' })
+    expect(findRunForPlate([r('U', '10001234', '2026-11-20', '2')], '1234', W, OLD_REG)).toEqual({ kind: 'none' })
   })
 
   it('plate4 が一致する車輌CD が 2 種類 → multiple (ETC でない行も数える)', () => {
-    expect(findRunForPlate([r('U1', '10001234', '2026-11-20'), r('U2', '20001234', null, '0')], '1234', W)).toEqual({
+    expect(findRunForPlate([r('U1', '10001234', '2026-11-20'), r('U2', '20001234', null, '0')], '1234', W, OLD_REG)).toEqual({
       kind: 'multiple',
       vehicleCds: ['10001234', '20001234'],
     })
@@ -190,20 +191,41 @@ describe('findRunForPlate / countNonEtcRows / isRunDateUsable', () => {
 
   it('登録日より前の走行だけ → none / 登録日以降に走行あり → その日 (登録日の当日を含む)', () => {
     const rows = [r('U1', '10001234', '2026-11-08'), r('U2', '10001234', '2026-11-09')]
-    expect(findRunForPlate(rows, '1234', runSearchWindow(NOW, '2026-11-10'))).toEqual({ kind: 'none' })
-    expect(findRunForPlate([...rows, r('U3', '10001234', '2026-11-12')], '1234', runSearchWindow(NOW, '2026-11-10'))).toEqual({
+    expect(findRunForPlate(rows, '1234', runSearchWindow(NOW, '2026-11-10'), '2026-11-10')).toEqual({ kind: 'none' })
+    expect(findRunForPlate([...rows, r('U3', '10001234', '2026-11-12')], '1234', runSearchWindow(NOW, '2026-11-10'), '2026-11-10')).toEqual({
       kind: 'found',
       runDate: '2026-11-12',
       unkoNo: 'U3',
     })
-    expect(findRunForPlate(rows, '1234', runSearchWindow(NOW, '2026-11-09'))).toMatchObject({ runDate: '2026-11-09' })
+    expect(findRunForPlate(rows, '1234', runSearchWindow(NOW, '2026-11-09'), '2026-11-09')).toMatchObject({ runDate: '2026-11-09' })
   })
 
   it('登録日が空 → 受信日の JST の日付が下限 (UTC 15:00 の受信は翌日扱い)', () => {
     const rows = [r('U1', '10001234', '2026-11-20')]
     const at = (received: string) => runSearchWindow(NOW, effectiveRegistrationDate(null, received))
-    expect(findRunForPlate(rows, '1234', at('2026-11-20T14:59:59.999Z'))).toMatchObject({ runDate: '2026-11-20' })
-    expect(findRunForPlate(rows, '1234', at('2026-11-20T15:00:00.000Z'))).toEqual({ kind: 'none' })
+    const reg = (received: string) => effectiveRegistrationDate(null, received)
+    expect(findRunForPlate(rows, '1234', at('2026-11-20T14:59:59.999Z'), reg('2026-11-20T14:59:59.999Z'))).toMatchObject({ runDate: '2026-11-20' })
+    expect(findRunForPlate(rows, '1234', at('2026-11-20T15:00:00.000Z'), reg('2026-11-20T15:00:00.000Z'))).toEqual({ kind: 'none' })
+  })
+
+  it('出庫日 (運行NO の先頭 yyMMdd) が登録日より前の運行は、終了日が範囲内でも採らない (登録日の当日の出庫は採る)', () => {
+    // 架空の運行NO。11/05 出庫・11/12 終了 (カードが届いた 11/10 には出ていた) と 11/10 出庫・11/11 終了
+    const before = r('2611050600000000001234', '10001234', '2026-11-12')
+    const sameDay = r('2611100600000000001234', '10001234', '2026-11-11')
+    const w = runSearchWindow(NOW, '2026-11-10')
+    expect(findRunForPlate([before], '1234', w, '2026-11-10')).toEqual({ kind: 'none' })
+    expect(findRunForPlate([before, sameDay], '1234', w, '2026-11-10')).toEqual({
+      kind: 'found',
+      runDate: '2026-11-11',
+      unkoNo: '2611100600000000001234',
+    })
+    // 陽性対照: 登録日を 11/05 にすると同じ行が採られる (外したのは出庫日の条件)
+    expect(findRunForPlate([before], '1234', runSearchWindow(NOW, '2026-11-05'), '2026-11-05')).toMatchObject({ runDate: '2026-11-12' })
+  })
+
+  it('departedDateOfUnkoNo: 先頭 6 桁を日付に。数字 6 桁で始まらなければ null', () => {
+    expect(departedDateOfUnkoNo('2611290626490000004721')).toBe('2026-11-29')
+    expect(departedDateOfUnkoNo('U3')).toBeNull()
   })
 
   it('isRunDateUsable: 範囲内 (今年) だけ true', () => {
