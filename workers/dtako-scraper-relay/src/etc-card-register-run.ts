@@ -14,6 +14,7 @@
  * | 結末 | status | run_date / unko_no | attempts | last_error |
  * |---|---|---|---|---|
  * | 走行日が範囲 (登録日を含む) から外れた (`expired`) | 変えない | **消す** (次の zip で確認し直す) | 触らない | 触らない |
+ * | その日はこのカードの走行が無い (`no_matching_run`) | `waiting_run` | **消す** (次の zip で確認し直す) | +1 | NULL |
  * | 確認画面まで (`dry_run_ok`) | `dry_run_ok` | 触らない | +1 | NULL |
  * | 完了 (`registered`) | `registered` | 触らない | +1 | NULL |
  * | 登録しない / 弾かれた (`failed`) | `failed` | 触らない | 送ったときだけ +1 | 理由 |
@@ -31,6 +32,7 @@ import {
   countNonEtcRows,
   effectiveRegistrationDate,
   findRunForPlate,
+  isNoMatchingRunRejection,
   isRunDateUsable,
   parseTollCsv,
   plate4OfVehicleCd,
@@ -502,6 +504,7 @@ async function processRow(deps: CardRegisterRunDeps, row: RegistrationRow): Prom
     }
     const key = cardRegisterErrorKey(deps.r2Prefix, row.id, deps.now);
     await deps.putHtml(key, outcome.html);
+    if (isNoMatchingRunRejection(outcome.reason)) return { kind: "no_matching_run", runDate, attempted: true, detail: `原本 ${key}` };
     return { kind: "failed", runDate, attempted: true, detail: `${outcome.reason} (原本 ${key})` };
   } catch (err) {
     return { kind: "error", runDate, attempted: true, detail: `etc-meisai.jp への登録で失敗: ${errorMessage(err)}` };
@@ -519,6 +522,15 @@ async function persist(deps: CardRegisterRunDeps, id: number, o: RowOutcome): Pr
     return;
   }
   const attempts = o.attempted ? 1 : 0;
+  if (o.kind === "no_matching_run") {
+    await deps.db
+      .prepare(
+        "UPDATE etc_card_registrations SET status = 'waiting_run', run_date = NULL, unko_no = NULL, attempts = attempts + ?, last_error = NULL, updated_at = ? WHERE id = ?",
+      )
+      .bind(attempts, updatedAt, id)
+      .run();
+    return;
+  }
   if (o.kind === "error") {
     await deps.db
       .prepare(

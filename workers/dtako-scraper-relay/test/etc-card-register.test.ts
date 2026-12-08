@@ -16,6 +16,7 @@ import {
   departedDateOfUnkoNo,
   findRunForPlate,
   isCardInputPage,
+  isNoMatchingRunRejection,
   isCardRegisterDonePage,
   isCardRegisterTick,
   isRunDateUsable,
@@ -327,8 +328,21 @@ describe('R2 key / mask', () => {
   })
 })
 
+describe('isNoMatchingRunRejection', () => {
+  it('「該当する走行が見つかりません」を含むときだけ true', () => {
+    expect(isNoMatchingRunRejection('完了画面と判定できません (… 利用年月日 に該当する走行が見つかりません。 …)')).toBe(true)
+    expect(isNoMatchingRunRejection('入力画面に戻されました (カード番号が違います)')).toBe(false)
+  })
+})
+
 describe('buildCardRegisterEmail', () => {
   const r = (over: Partial<CardRegisterResult>): CardRegisterResult => ({ id: 1, cardNumber: CARD, kind: 'dry_run_ok', ...over })
+
+  it('該当する走行なしは失敗に数えず、待ちに戻したと書く', () => {
+    const mail = buildCardRegisterEmail([r({ id: 4, kind: 'no_matching_run', runDate: '2026-12-05', detail: '原本 x.html' })], 'live', NOW)!
+    expect(mail.subject).toBe('[dtako] ETC カード登録 2026-11-26 登録 0 / dry-run 0 / 失敗 0')
+    expect(mail.body.split('\n')[1]).toBe(`id 4 カード *${CARD.slice(-5)}: その日はこのカードの走行が無かったので待ちに戻した 走行日 2026-12-05 — 原本 x.html`)
+  })
 
   it('結末が 0 件なら送らない (null)', () => {
     expect(buildCardRegisterEmail([], 'dry_run', NOW)).toBeNull()

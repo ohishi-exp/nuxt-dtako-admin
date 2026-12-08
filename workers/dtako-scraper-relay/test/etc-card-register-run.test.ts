@@ -246,6 +246,21 @@ describe('runCardRegistrations', () => {
     expect(updates[0].params.slice(0, 2)).toEqual(['failed', 1])
   })
 
+  it('「該当する走行が見つかりません」で弾かれたら failed にせず、走行日を消して waiting_run に戻す (原本は残す)', async () => {
+    const reason = '完了画面と判定できません (ご入力のＥＴＣカード番号、車載器情報、利用年月日 に該当する走行が見つかりません。 詳細はこちら。)'
+    const { d, updates, puts } = deps({
+      mode: 'live',
+      register: vi.fn(async (): Promise<EtcCardRegisterOutcome> => ({ kind: 'rejected', html: 'ng', reason })),
+    })
+    const report = await runCardRegistrations(d, { kind: 'cron' })
+    const key = 'etc-errors/card-register/1/20261126090000.html'
+    expect(puts).toEqual([{ key, html: 'ng' }])
+    expect(report.results[0]).toMatchObject({ kind: 'no_matching_run', detail: `原本 ${key}` })
+    expect(updates[0].sql).toContain("status = 'waiting_run', run_date = NULL, unko_no = NULL")
+    expect(updates[0].sql).toContain('last_error = NULL')
+    expect(updates[0].params).toEqual([1, NOW.toISOString(), 1])
+  })
+
   it('登録中の例外 (Error でなくても) は error: status は変えず attempts+1 と last_error だけ', async () => {
     for (const thrown of [new Error('timeout'), 'timeout']) {
       const { d, updates } = deps({

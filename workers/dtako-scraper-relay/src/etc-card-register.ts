@@ -404,6 +404,16 @@ export function maskUserId(id: string): string {
   return id.length >= 4 ? `*${id.slice(-4)}` : "(不明)";
 }
 
+/** etc-meisai.jp が登録を弾いたときの文のうち、「入れた カード・車載器・利用日 の走行が無い」もの。
+ * 2026-12-08 実測: 完了画面のかわりに「ご入力のＥＴＣカード番号、車載器情報、利用年月日 に該当する走行が
+ * 見つかりません。」が出た。その日は別のカードで走っていただけなので、失敗ではない。 */
+export const NO_MATCHING_RUN_TEXT = "該当する走行が見つかりません";
+
+/** 弾かれた理由 (`registerEtcCard` の `reason`) が「該当する走行が無い」か。 */
+export function isNoMatchingRunRejection(reason: string): boolean {
+  return reason.includes(NO_MATCHING_RUN_TEXT);
+}
+
 // ---------------------------------------------------------------------------
 // 1 件の結末とメール
 // ---------------------------------------------------------------------------
@@ -411,6 +421,9 @@ export function maskUserId(id: string): string {
 export type CardRegisterResultKind =
   /** 走行日が範囲から外れていたので run_date を消して待ちに戻した。 */
   | "expired"
+  /** etc-meisai.jp が「該当する走行が見つかりません」と返した = その日は別のカードで走っていた。
+   * 失敗にせず run_date を消して待ちに戻す (次の走行で試し直す)。 */
+  | "no_matching_run"
   /** 確認画面まで進めて止めた。 */
   | "dry_run_ok"
   /** 完了画面まで進んだ。 */
@@ -439,6 +452,7 @@ export function buildCardRegisterEmail(
   const count = (k: CardRegisterResultKind) => shown.filter((r) => r.kind === k).length;
   const label: Record<CardRegisterResultKind, string> = {
     expired: "走行日が古くなったので待ちに戻した",
+    no_matching_run: "その日はこのカードの走行が無かったので待ちに戻した",
     dry_run_ok: "確認画面まで (dry-run)",
     registered: "登録済み",
     failed: "失敗",
