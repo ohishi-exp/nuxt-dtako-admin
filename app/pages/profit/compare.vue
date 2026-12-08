@@ -9,7 +9,6 @@
  * dtako 側は他ページと同じく rust-alc-api を直 fetch する (`app/utils/api.ts`)。
  */
 import { searchVehicleDailySlips } from '~/utils/ichiban'
-import { describeCaughtError } from '~/utils/api-error'
 import { getOperations, getOperationCsv, currentAccessToken } from '~/utils/api'
 import { summarizeSelectedRows, type SelectedRowsSummary } from '~/utils/event-data-table'
 import {
@@ -26,7 +25,7 @@ import {
   type CompareRowView,
 } from '~/utils/profit-compare'
 import type { ProfitSnapshot, SnapshotListItem } from '~/utils/profit-r2'
-import type { OperationListItem } from '~/types'
+import { describeCaughtError, type OperationListItem } from '@ohishi-exp/dtako-kit'
 
 /** クエリの値を trim して空文字なら undefined 扱いにする (route.query は string|string[]|null も来うる)。 */
 function queryString(v: unknown): string | undefined {

@@ -174,7 +174,7 @@ import type { KintaiAlcUploadResult } from '~/utils/kintai-alc-upload'
 import { parseKintaiAlcUploadResult } from '~/utils/kintai-alc-upload'
 import type { SnapshotSourceRow } from '~/utils/wage-snapshot-client'
 import { buildSnapshotPayload, contentHash, WAGE_LOGIC_VERSION } from '~/utils/wage-snapshot-client'
-import { describeApiError, ResponseFailure } from '~/utils/api-error'
+import { ResponseFailure } from '~/utils/api-error'
 import { kyuyoAccessFromError, kyuyoAccessNotice, KYUYO_CONSEQUENCE_RANGE, KYUYO_CONSEQUENCE_WAGE, type KyuyoAccessState } from '~/utils/kyuyo-access'
 import type { MonthKosokuMark, WageRangeResponse } from '~/utils/wage-range-view'
 import { pickViewerComp, viewerCompOptions } from '~/utils/dtako-comps'
@@ -196,6 +196,7 @@ import {
   sumWageRangeRows,
   wageRangeCsv,
 } from '~/utils/wage-range-view'
+import { describeApiError } from '@ohishi-exp/dtako-kit'
 
 const {
   session: theearthSession,

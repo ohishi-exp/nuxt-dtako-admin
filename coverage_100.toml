@@ -379,6 +379,21 @@ branches = true
 path = "app/utils/api-error.ts"
 branches = true
 
+# @ohishi-exp/dtako-kit (packages/dtako-kit、点呼簿と共有する lib)。api-error.ts は
+# app/utils/api-error.ts から describeListFailure とその依存を移したもの。
+# types.ts は型だけなので登録しない (vitest.config.ts の coverage.exclude)。
+[[files]]
+path = "packages/dtako-kit/src/api-error.ts"
+branches = true
+
+[[files]]
+path = "packages/dtako-kit/src/format.ts"
+branches = true
+
+[[files]]
+path = "packages/dtako-kit/src/index.ts"
+branches = true
+
 # RemoteApp ビューアの接続前処理 (Refs #693)。WebSocket / window.open / 待ち時間を
 # 差し替えられる形にしてあるので、実ブラウザ無しで全分岐を通せる。
 [[files]]

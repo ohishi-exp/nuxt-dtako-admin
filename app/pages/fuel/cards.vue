@@ -11,8 +11,8 @@
 import { getFuelCards, getFuelCars, createFuelCard, updateFuelCard, deleteFuelCard } from '~/utils/api'
 import { carOptions, toDatetimeLocal, cardPatch } from '~/utils/fuel-cards'
 import { formatShortDatetime } from '~/utils/fuel-intank'
-import { describeCaughtError, describeListFailure } from '~/utils/api-error'
 import type { FuelCard, FuelCar } from '~/types'
+import { describeCaughtError, describeListFailure } from '@ohishi-exp/dtako-kit'
 
 const cards = ref<FuelCard[]>([])
 const cars = ref<FuelCar[]>([])

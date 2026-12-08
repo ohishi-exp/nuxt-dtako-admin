@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
 
-import { caughtErrorStatus, describeApiError, describeCaughtError, describeFetchThrow, describeListFailure, describeResponseFailure, isAlcDriverNotFound, pickBodyReason, ResponseFailure } from '~/utils/api-error'
+import { describeResponseFailure, isAlcDriverNotFound, pickBodyReason, ResponseFailure } from '~/utils/api-error'
 import { marginSummarySaveNote } from '~/utils/margin-r2'
+import { caughtErrorStatus, describeApiError, describeCaughtError, describeFetchThrow, describeListFailure } from '@ohishi-exp/dtako-kit'
 
 describe('describeApiError', () => {
   /** 既定の message は status しか持たない。**理由は upstream の本文にある。** */
@@ -627,7 +628,7 @@ describe('describeCaughtError (Refs #1008)', () => {
 
 /**
  * ★★ 画面 3 本 (`daily-hours` / `operations` / `restraint-report`) が**依存している契約**
- * (Refs #1008 PR-3)。**`api-error.ts` を触る人はここを読むこと。**
+ * (Refs #1008 PR-3)。**`packages/dtako-kit/src/api-error.ts` を触る人はここを読むこと。**
  *
  * ## 何を約束しているか
  *

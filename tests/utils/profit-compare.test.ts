@@ -13,7 +13,7 @@ import {
 } from '~/utils/profit-compare'
 import type { VehicleDailySlip } from '~/utils/ichiban'
 import type { ProfitSnapshot } from '~/utils/profit-r2'
-import type { OperationListItem } from '~/types'
+import type { OperationListItem } from '@ohishi-exp/dtako-kit'
 
 function snapshot(overrides: Partial<ProfitSnapshot> = {}): ProfitSnapshot {
   return {

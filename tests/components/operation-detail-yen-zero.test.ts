@@ -17,7 +17,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { mockNuxtImport } from '@nuxt/test-utils/runtime'
 import { OPERATION_LEG_SALES_KEY, serializeOperationLegSales } from '~/utils/operation-leg-sales'
-import type { Operation } from '~/types'
+import type { Operation } from '@ohishi-exp/dtako-kit'
 
 const UNKO_NO = '2607010121120000001318'
 

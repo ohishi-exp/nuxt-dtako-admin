@@ -164,7 +164,7 @@ export function classifyResult(id: string, httpStatus: number, body: unknown): C
  * ## ★ 拾うのは「文字列である最初の 1 つ」— `??` では拾えない
  *
  * `d.error ?? d.message` と繋ぐと **`true` で止まる**。`describeApiError`
- * (`app/utils/api-error.ts`) が同じ理由で `find(typeof … === 'string')` にしてある。
+ * (`packages/dtako-kit/src/api-error.ts`) が同じ理由で `find(typeof … === 'string')` にしてある。
  *
  * ## ★ `error` を先頭に置く順序は変えないこと
  *

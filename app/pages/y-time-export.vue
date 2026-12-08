@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useAuth } from '@ippoan/auth-client'
 import { getDrivers, getYTimeRows, currentAccessToken } from '~/utils/api'
-import { describeCaughtError, describeResponseFailure, isAlcDriverNotFound, ResponseFailure } from '~/utils/api-error'
+import { describeResponseFailure, isAlcDriverNotFound, ResponseFailure } from '~/utils/api-error'
 import {
   LITIGATION_NOT_FOUND_MESSAGE,
   litigationEmptyMessage,
@@ -12,6 +12,7 @@ import {
   type YTimeSourceInfo,
 } from '~/utils/litigation-output'
 import type { Driver, YTimeRowsPreview } from '~/types'
+import { describeCaughtError } from '@ohishi-exp/dtako-kit'
 
 const drivers = ref<Driver[]>([])
 const selectedDriverCd = ref('')

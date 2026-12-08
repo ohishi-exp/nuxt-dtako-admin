@@ -26,7 +26,7 @@
 import JSZip from 'jszip'
 import type { Driver } from '~/types'
 import { getDrivers, getYTimeRows, getOperations, getDtakoOperationChanges, currentAccessToken, getViewerComps } from '~/utils/api'
-import { caughtErrorStatus, describeCaughtError, describeResponseFailure, ResponseFailure } from '~/utils/api-error'
+import { describeResponseFailure, ResponseFailure } from '~/utils/api-error'
 import { contentDispositionFilename, downloadBlob } from '~/utils/download-blob'
 import {
   buildLitigationHoursBooks,
@@ -148,6 +148,7 @@ import {
   type DeletedLitigationCaseRecord,
   type LitigationCaseRecord,
 } from '~/utils/litigation-case-form'
+import { caughtErrorStatus, describeCaughtError } from '@ohishi-exp/dtako-kit'
 
 // 閲覧する会社ID (restraint-wage.vue の viewer 経路 (Refs #272) に倣う)。
 // このページの relay route は theearth に触らないので theearth ログインは不要。

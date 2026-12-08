@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { getOperation, getOperations, getOperationCsv, deleteOperation, currentAccessToken } from '~/utils/api'
-import type { Operation, CsvJsonResponse, CsvType } from '~/types'
+import type { CsvJsonResponse, CsvType } from '~/types'
 import { filterValidGpsPoints, filterPointsByRange, buildSpeedColoredSegments, buildNet780SearchLink } from '~/utils/net780'
 import {
   summarizeSelectedRows,
@@ -47,6 +47,7 @@ import {
   type RouteSegment,
 } from '~/utils/operation-route-map'
 import { operationTrackNote, operationRouteMapTitle } from '~/utils/operation-detail-view'
+import type { Operation } from '@ohishi-exp/dtako-kit'
 
 const route = useRoute()
 const router = useRouter()

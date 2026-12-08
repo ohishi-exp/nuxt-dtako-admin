@@ -17,7 +17,6 @@
  * 下に複合機の資格情報 (purpose `etc-scan`) の発行・一覧を置く (部品 `MachineCredentials`、`/fuel/credentials` と共有)。
  */
 import { currentAccessToken } from '~/utils/api'
-import { describeCaughtError } from '~/utils/api-error'
 import {
   RECHECK_POLL_INTERVAL_MS,
   RECHECK_POLL_LIMIT_MS,
@@ -46,6 +45,7 @@ import {
   type EtcScanView,
 } from '~/utils/etc-cards'
 import { formatIssuedDate } from '~/utils/machine-credentials'
+import { describeCaughtError } from '@ohishi-exp/dtako-kit'
 
 const rows = ref<EtcCardView[]>([])
 const failedScans = ref<EtcScanView[]>([])

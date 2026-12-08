@@ -8,7 +8,6 @@
  * ③ 材料を取り直す — 中身は画面ごとに違うので `retake` イベントで呼び出し側に任せる
  * 集計は `minWageFixes` (`app/utils/min-wage-fix.ts`)。**最低賃金がマスタにあるかは判定しない**。
  */
-import { describeCaughtError } from '~/utils/api-error'
 import {
   describeMinWageImport,
   fmtMinWageFixGroup,
@@ -18,6 +17,7 @@ import {
   type MinWageFixInput,
   type RateMasterApplyResponse,
 } from '~/utils/min-wage-fix'
+import { describeCaughtError } from '@ohishi-exp/dtako-kit'
 
 const props = withDefaults(defineProps<{
   rows: readonly MinWageFixInput[]

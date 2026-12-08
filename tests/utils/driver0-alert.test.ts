@@ -3,7 +3,6 @@
  */
 
 import { describe, it, expect, vi } from 'vitest'
-import type { Operation, OperationFilter, OperationListItem, OperationsResponse } from '../../app/types'
 import {
   DRIVER0_PER_PAGE,
   driver0Window,
@@ -11,6 +10,7 @@ import {
   isDriver0AlertDistance,
   loadDriver0Alerts,
 } from '../../app/utils/driver0-alert'
+import type { Operation, OperationFilter, OperationListItem, OperationsResponse } from '@ohishi-exp/dtako-kit'
 
 function item(unko_no: string, total_distance: number | null, vehicle_name: string | null = '車両A'): OperationListItem {
   return { unko_no, total_distance, vehicle_name } as OperationListItem

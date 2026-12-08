@@ -2,7 +2,7 @@
 import { uploadZip, recalculatePending, getPendingUploads, rerunUpload, getUploads, splitCsv } from '~/utils/api'
 import { parseSplitCsvResponse } from '~/utils/scrape-split'
 import type { UploadResponse, PendingUpload, RecalculatePendingResult } from '~/types'
-import { describeListFailure } from '~/utils/api-error'
+import { describeListFailure } from '@ohishi-exp/dtako-kit'
 
 const isDragging = ref(false)
 const isUploading = ref(false)

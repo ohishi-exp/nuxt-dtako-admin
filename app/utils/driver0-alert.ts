@@ -13,8 +13,8 @@
  *
  * LINE WORKS 側 (前日の読取日の分を毎朝 1 通) は relay の `driver0-alert.ts`。
  */
+import type { Operation, OperationFilter, OperationListItem, OperationsResponse } from '@ohishi-exp/dtako-kit'
 
-import type { Operation, OperationFilter, OperationListItem, OperationsResponse } from '~/types'
 
 /** 乗務員未登録の運行に付く乗務員CD。 */
 export const DRIVER0_CD = '0'

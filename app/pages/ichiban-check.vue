@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { currentAccessToken } from '~/utils/api'
-import { describeCaughtError } from '~/utils/api-error'
 import { ONPREM_DTAKO_COMP_ID } from '~/utils/dtako-comps'
 import { b64urlUtf8 } from '~/composables/useTheearthSession'
 import {
@@ -16,6 +15,7 @@ import {
   type IchibanCheckRow,
   type MakecsvResult,
 } from '~/utils/ichiban-check'
+import { describeCaughtError } from '@ohishi-exp/dtako-kit'
 
 /**
  * 社内 CakePHP の「一番星×デジタコ突合」(旧画面の dtako-ichizip-kintai/dtako-ichiban-check) を読み、合わない運行の

@@ -48,7 +48,7 @@ import {
   splitCsvAllStream,
   getDtakoEventsEtags,
 } from '~/utils/api'
-import { describeCaughtError, isAlcDriverNotFound, ResponseFailure } from '~/utils/api-error'
+import { isAlcDriverNotFound, ResponseFailure } from '~/utils/api-error'
 import {
   isLive,
   mockFetch,
@@ -63,6 +63,7 @@ import {
   API_BASE,
   restoreNativeApis,
 } from '../helpers/api-test-env'
+import { describeCaughtError } from '@ohishi-exp/dtako-kit'
 
 /**
  * 成功経路 (`res.ok === true`) のテストでは `retry` は **1 度も読まれない**

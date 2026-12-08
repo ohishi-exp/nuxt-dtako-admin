@@ -17,10 +17,10 @@
  * Refs #183)。ロック中の行にだけ表示するボタンから呼ぶ。
  */
 import { getFuelIntank, getFuelStarts } from '~/utils/api'
-import { describeListFailure } from '~/utils/api-error'
 import { createRowsCache } from '~/utils/fuel-intank'
 import { comparableDatetime, fuelPickCandidates, startsCovering, type FuelPickCandidate } from '~/utils/daily-report-fuel-pick'
 import type { FuelIntankResponse, FuelStart } from '~/types'
+import { describeListFailure } from '@ohishi-exp/dtako-kit'
 
 interface DailyReportRow {
   operationNo: string

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { getOperation, getOperations, getDrivers, getVehicles, splitCsvAllStream } from '~/utils/api'
 import { DRIVER0_MIN_DISTANCE_KM, DRIVER0_WINDOW_DAYS, formatWallClock, loadDriver0Alerts, type Driver0Alert } from '~/utils/driver0-alert'
-import type { OperationListItem, Driver, Vehicle } from '~/types'
-import { describeListFailure } from '~/utils/api-error'
+import type { Driver, Vehicle } from '~/types'
+import { describeListFailure, type OperationListItem } from '@ohishi-exp/dtako-kit'
 
 const router = useRouter()
 

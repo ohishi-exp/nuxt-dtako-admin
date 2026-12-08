@@ -105,7 +105,7 @@ export async function verifyApi(
  * | URL 違い / ネットワーク断 | **throw** (`Response` が 1 つも無い) | **fail** |
  * | 上流が 4xx/5xx を返した | `Response` が返る (`res.ok === false`) | **許容** |
  *
- * `app/utils/api-error.ts` の `describeFetchThrow(e)` は**この 2 つを分ける関数**だが、
+ * `packages/dtako-kit/src/api-error.ts` の `describeFetchThrow(e)` は**この 2 つを分ける関数**だが、
  * ここでは直接使えない — `api.ts` の `rethrowFetchThrow` が **`TypeError` を
  * 素の `Error` に組み直してから投げる**ので、`callApi` に届く時点で
  * `e instanceof TypeError` はもう偽になっている。**だから `fetch` の側で数える。**

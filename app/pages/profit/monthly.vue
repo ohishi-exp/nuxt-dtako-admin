@@ -14,9 +14,9 @@
  * (マッチレベルは保存時に焼き込んだ値を読むだけなので、書き込みが止まっても正しい)。
  */
 import { snapshotUnreadableNote, type SnapshotListItem, type SnapshotListResult } from '~/utils/profit-r2'
-import { describeCaughtError } from '~/utils/api-error'
 import { currentAccessToken } from '~/utils/api'
 import { shiftYmd } from '~/utils/profit-compare'
+import { describeCaughtError } from '@ohishi-exp/dtako-kit'
 
 /** 保存済み検証スナップショットの車輌・期間で `/profit/compare` (類似運行検索) に
  * 遷移するためのクエリを組み立てる (Refs #330 PR5)。`to` は半開区間なので

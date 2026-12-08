@@ -13,8 +13,8 @@ import {
 } from '~/utils/fuel-manual'
 import { toDatetimeLocal } from '~/utils/fuel-cards'
 import { formatShortDatetime, formatQuantity } from '~/utils/fuel-intank'
-import { describeCaughtError, describeListFailure } from '~/utils/api-error'
 import type { FuelCard, FuelIntankRow, FuelManualCandidatesResponse, FuelStart } from '~/types'
+import { describeCaughtError, describeListFailure } from '@ohishi-exp/dtako-kit'
 
 const candidates = ref<number[]>([])
 const lastInserted = ref<FuelManualCandidatesResponse['last_inserted']>(null)

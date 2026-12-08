@@ -9,8 +9,8 @@
  * カード番号は数字 16 桁・車載器番号は数字 19 桁のときだけ値にする (それ以外は null)。
  * OCR 側で正規化済みでも、ここで同じ規則をもう一度かける (手入力と同じ関門を通すため)。
  */
-import { caughtErrorStatus, describeCaughtError } from '~/utils/api-error'
 import { formatIssuedDate } from '~/utils/machine-credentials'
+import { caughtErrorStatus, describeCaughtError } from '@ohishi-exp/dtako-kit'
 
 export const KUBUN = ['新規', '追加', '再発行'] as const
 export type Kubun = (typeof KUBUN)[number]
