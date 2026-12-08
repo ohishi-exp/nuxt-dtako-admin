@@ -7,7 +7,8 @@
  * 1. **確認 = dtako の zip 登録時** (`DTAKO_CRON`)。alc へ上げた csvdata.zip の `KUDGSIR.csv`
  *    (料金所) を読み、`waiting_run` の行のナンバー下 4 桁 (`plate4`) に一致する車両
  *    (`車輌CD % 10000`) の ETC 走行の **終了日時の日付**のうち、範囲 (61 日前〜今日、かつ今年、
- *    かつカード行の登録日 (空なら明細書の受信日) 以降) で最も新しい日を `run_date` に書く
+ *    かつカード行の登録日 (空なら明細書の受信日) 以降) で最も新しい日を `run_date` に書く。
+ *    **運行の出庫日 (運行NO の先頭) も登録日以降のものだけ** (カードは帰庫してから手渡すため)
  * 2. **登録 = ETC cron の 21 時 (UTC) の tick**。`run_date` のある行について、もう一度範囲を
  *    確かめてから etc-meisai.jp の「カードの追加登録」へ カード番号・走行日・車載器管理番号・
  *    ナンバー下 4 桁を入れて確認画面まで進める (`live` のときだけ完了まで)
@@ -225,11 +226,30 @@ export type PlateRun =
   | { kind: "found"; runDate: string; unkoNo: string };
 
 /**
+ * 運行NO の先頭 6 桁 (`yyMMdd`) = 出庫日を `YYYY-MM-DD` に。運行NO は出庫日時 (`yyMMddHHmmss`) で始まる
+ * (例 `2611290626490000004721` → `2026-11-29`)。数字 6 桁で始まらなければ null。
+ */
+export function departedDateOfUnkoNo(unkoNo: string): string | null {
+  const m = unkoNo.match(/^(\d{2})(\d{2})(\d{2})/);
+  return m ? `20${m[1]}-${m[2]}-${m[3]}` : null;
+}
+
+/**
  * `plate4` の車両がこの料金所 CSV で ETC 走行した日のうち、範囲内で最も新しい日 (終了日時の日付)。
  * plate4 に一致する車輌CD が 2 種類以上あれば `multiple` (どの車両のカードか決められない)。
  * 同じ日の走行が複数あれば、運行NO の大きい方 (= 開始が遅い方) を採る。
+ *
+ * **出庫日が `registrationDate` (実効の登録日) より前の運行は採らない。** カードは帰庫してから
+ * 手渡すので、カードが届いた時点で出ていた運行は、終了日が登録日以降でも古いカードで走っている
+ * (2026-12-08: 12/03 に届いたカードに 11/29 出庫・12/05 終了の運行を選び、etc-meisai.jp に
+ * 「該当する走行が見つかりません」で弾かれた)。運行NO から出庫日が読めない行はこの条件では外さない。
  */
-export function findRunForPlate(rows: readonly TollRow[], plate4: string, window: RunSearchWindow): PlateRun {
+export function findRunForPlate(
+  rows: readonly TollRow[],
+  plate4: string,
+  window: RunSearchWindow,
+  registrationDate: string,
+): PlateRun {
   const mine = rows.filter((r) => plate4OfVehicleCd(r.vehicleCd) === plate4);
   const cds = [...new Set(mine.map((r) => r.vehicleCd.trim()))].sort();
   if (cds.length > 1) return { kind: "multiple", vehicleCds: cds };
@@ -237,6 +257,8 @@ export function findRunForPlate(rows: readonly TollRow[], plate4: string, window
   for (const r of mine) {
     if (r.etc !== ETC_USED_VALUE || r.endDate === null) continue;
     if (r.endDate < window.from || r.endDate > window.to) continue;
+    const departed = departedDateOfUnkoNo(r.unkoNo);
+    if (departed !== null && departed < registrationDate) continue;
     if (best === null || r.endDate > best.runDate || (r.endDate === best.runDate && r.unkoNo > best.unkoNo)) {
       best = { runDate: r.endDate, unkoNo: r.unkoNo };
     }
