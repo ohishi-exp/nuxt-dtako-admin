@@ -417,9 +417,19 @@ const shownDiffList = computed(() => (diffList.value ?? []).filter(e =>
   (!diffCarFilter.value || (carName(e.row) || NO_CAR) === diffCarFilter.value)
   && (showIgnored.value || !isIgnored(e.row))))
 
+/**
+ * 「無視」の server route (`requireAuth`) に渡すログイン。同一オリジンなので cookie (`logi_auth_token`) も
+ * 載るが、cookie が切れていても画面の他の呼び出し (Bearer) は通るので、ここだけ 401 になっていた。
+ * `profit/monthly.vue` と同じく Bearer も明示する。
+ */
+function ignoreAuthHeaders(): Record<string, string> {
+  const token = currentAccessToken()
+  return token ? { authorization: `Bearer ${token}` } : {}
+}
+
 async function loadIgnores() {
   try {
-    const res = await $fetch<{ ignores: { datetime: string, fuel_card_id: number }[] }>('/api/fuel/intank-ignores')
+    const res = await $fetch<{ ignores: { datetime: string, fuel_card_id: number }[] }>('/api/fuel/intank-ignores', { headers: ignoreAuthHeaders() })
     ignoredKeys.value = new Set(res.ignores.map(ignoreKey))
   }
   catch (err) {
@@ -438,7 +448,7 @@ async function setIgnored(r: FuelIntankRow, ignored: boolean) {
   const before = ignoredKeys.value
   ignoredKeys.value = next
   try {
-    await $fetch('/api/fuel/intank-ignores', { method: 'PUT', body: { datetime: r.datetime, fuel_card_id: r.fuel_card_id, ignored } })
+    await $fetch('/api/fuel/intank-ignores', { method: 'PUT', body: { datetime: r.datetime, fuel_card_id: r.fuel_card_id, ignored }, headers: ignoreAuthHeaders() })
   }
   catch (err) {
     ignoredKeys.value = before
