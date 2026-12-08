@@ -7,7 +7,6 @@
  * relay が keep にする (overwrite は送らない)。単価マスタ全体を画面から PUT しない。
  * body の組み立てと応答の要約は `app/utils/min-wage-fix.ts`。
  */
-import { describeCaughtError } from '~/utils/api-error'
 import {
   buildRateMasterApplyBody,
   describeRateMasterApply,
@@ -15,6 +14,7 @@ import {
   type RateMasterApplyLine,
   type RateMasterApplyResponse,
 } from '~/utils/min-wage-fix'
+import { describeCaughtError } from '@ohishi-exp/dtako-kit'
 
 const props = defineProps<{
   driverCds: readonly string[]

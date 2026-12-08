@@ -121,7 +121,7 @@ describe('describeResponseFailure の retry は実在するボタンを指す', 
     // `RETRY_RELOAD` (`'ページを再読み込みしてください'`) — **`「…」` が無いので
     // この抽出の対象外**。理由は下の 2 つ目の項目と同じ (失敗した回に押せるボタンが
     // 画面に出ていない) で、`daily-hours`/`operations` の `RETRY_RELOAD` 定数の doc
-    // (呼び出し元。`describeListFailure` 自体は Refs #1074 で `api-error.ts` へ移設済み) に実測が書いてある。
+    // (呼び出し元。`describeListFailure` 自体は Refs #1074 で `api-error.ts` へ移設済み、いまは `packages/dtako-kit/src/api-error.ts`) に実測が書いてある。
     // **数え直しは `999` に上げて落とし、`expected X to be greater than or equal to 999`
     // の X を読む** — 下限をそのまま「いま何本あるか」として引用しない (下記)。
     //

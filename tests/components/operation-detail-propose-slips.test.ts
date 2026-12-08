@@ -37,8 +37,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { mockNuxtImport } from '@nuxt/test-utils/runtime'
-import type { CsvJsonResponse, Operation } from '~/types'
+import type { CsvJsonResponse } from '~/types'
 import type { VehicleDailySlip } from '~/utils/ichiban'
+import type { Operation } from '@ohishi-exp/dtako-kit'
 
 const UNKO_NO = '2607010121120000001318'
 

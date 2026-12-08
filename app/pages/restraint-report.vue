@@ -2,7 +2,7 @@
 import { getDrivers, getRestraintReport, downloadRestraintReportPdfStream, downloadRestraintReportPdfSingle, recalculateStream, recalculateDriverStream } from '~/utils/api'
 import type { PdfProgressEvent, RecalcProgressEvent } from '~/utils/api'
 import type { Driver, RestraintReportResponse, RestraintDayRow } from '~/types'
-import { describeListFailure } from '~/utils/api-error'
+import { describeListFailure } from '@ohishi-exp/dtako-kit'
 
 const drivers = ref<Driver[]>([])
 // 乗務員一覧が**取得できなかった**理由 (Refs #920)。**空配列だけでは「0 人」と

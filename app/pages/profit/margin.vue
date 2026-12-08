@@ -35,7 +35,7 @@
  */
 import { getOperations, getOperationCsv, getDrivers, postNet780Archive, currentAccessToken } from '~/utils/api'
 import { fetchAllPages } from '~/utils/paged-fetch'
-import type { Driver, OperationListItem } from '~/types'
+import type { Driver } from '~/types'
 import { extractAllowanceLegs, extractCarryInUnloads, allowanceForLegs } from '~/utils/allowance-trips'
 import { extractOperationIdle, type LegKmDetail } from '~/utils/allowance-idle'
 import {
@@ -178,7 +178,6 @@ import {
   type UncoveredDriverInput,
   type UncoveredTotals,
 } from '~/utils/margin'
-import { describeApiError, describeCaughtError } from '~/utils/api-error'
 
 import {
   ALLOWANCE_RATE_ENDPOINT,
@@ -218,6 +217,7 @@ import {
 import { buildKushiroBranchView, readViewerCompId } from '~/utils/kushiro-branch-view'
 import { b64urlUtf8 } from '~/composables/useTheearthSession'
 import type { MinWageMaster } from '~/utils/restraint-wage-view'
+import { describeApiError, describeCaughtError, type OperationListItem } from '@ohishi-exp/dtako-kit'
 
 /**
  * **この画面の「やり直し方」** (Refs #1008)。`describeCaughtError` の `retry` は

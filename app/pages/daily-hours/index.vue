@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { getDailyHours, getDrivers, getWorkTimes } from '~/utils/api'
-import type { DailyWorkHours, Driver, WorkTimeItem } from '~/types'
-import { describeListFailure } from '~/utils/api-error'
+import type { Driver } from '~/types'
+import { describeListFailure, formatJstClock, formatMinutes, type DailyWorkHours, type WorkTimeItem } from '@ohishi-exp/dtako-kit'
 
 // Tab
 const activeTab = ref('segments')
@@ -96,13 +96,6 @@ watch([selectedDriverId, selectedMonth], () => {
 
 watch(page, fetchData)
 
-function formatMinutes(val: number | null): string {
-  if (val == null) return '-'
-  const h = Math.floor(val / 60)
-  const m = val % 60
-  return `${h}:${String(m).padStart(2, '0')}`
-}
-
 const currentTotal = computed(() => activeTab.value === 'segments' ? wtTotal.value : total.value)
 const totalPages = computed(() => Math.ceil(currentTotal.value / perPage))
 
@@ -114,11 +107,6 @@ const driverMap = computed(() => {
   }
   return map
 })
-
-function formatTime(isoString: string): string {
-  const d = new Date(isoString)
-  return d.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tokyo' })
-}
 
 function isNextDay(isoString: string, workDate: string): boolean {
   const d = new Date(isoString)
@@ -238,9 +226,9 @@ function onTabChange() {
             <td class="px-4 py-3">{{ wt.work_date }}</td>
             <td class="px-4 py-3">{{ driverMap.get(wt.driver_id) || '-' }}</td>
             <td class="px-4 py-3">{{ wt.unko_no }}</td>
-            <td class="px-4 py-3">{{ formatTime(wt.start_at) }}</td>
+            <td class="px-4 py-3">{{ formatJstClock(wt.start_at) }}</td>
             <td class="px-4 py-3">
-              <span v-if="isNextDay(wt.end_at, wt.work_date)" class="text-orange-500 text-xs mr-0.5">翌</span>{{ formatTime(wt.end_at) }}
+              <span v-if="isNextDay(wt.end_at, wt.work_date)" class="text-orange-500 text-xs mr-0.5">翌</span>{{ formatJstClock(wt.end_at) }}
             </td>
             <td class="px-4 py-3">{{ formatMinutes(wt.work_minutes) }}</td>
             <td class="px-4 py-3">{{ formatMinutes(wt.labor_minutes) }}</td>

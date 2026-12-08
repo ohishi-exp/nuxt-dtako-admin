@@ -1,0 +1,57 @@
+name: dtako-kit publish
+
+# packages/dtako-kit (@ohishi-exp/dtako-kit) を GitHub Packages に publish する。
+#
+# auth-worker の auth-client は ci-workflows の frontend-ci (npm_publish_directory) で
+# 「PR = dev 版 / v タグ = release 版」を出しているが、この lib は
+# 「PR では出さない・main に入って packages/dtako-kit/** が変わったときだけ出す」。
+# frontend-ci にはその口が無く (.npmrc も @ippoan 固定)、この repo の v タグは
+# 本番 deploy の合図なので lib の版と混ぜない — だから独立 workflow にしてある。
+#
+# version は package.json の値をそのまま使う。同じ version が既にあれば skip する
+# (rerun 耐性。中身を変えたら package.json の version を上げること)。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/dtako-kit/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: dtako-kit-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/dtako-kit
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@ohishi-exp'
+
+      - name: Publish (skip if the version already exists)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          NAME=$(node -p "require('./package.json').name")
+          VERSION=$(node -p "require('./package.json').version")
+          if npm view "${NAME}@${VERSION}" version --registry=https://npm.pkg.github.com >/dev/null 2>&1; then
+            echo "::notice ::Already published ${NAME}@${VERSION} (skip)"
+            echo "### ⏭ Skipped \`${NAME}@${VERSION}\` (already published)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          npm publish
+          echo "### ✅ Published \`${NAME}@${VERSION}\`" >> "$GITHUB_STEP_SUMMARY"

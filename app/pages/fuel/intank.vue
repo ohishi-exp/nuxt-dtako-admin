@@ -17,11 +17,11 @@ import {
 import { carOptions } from '~/utils/fuel-cards'
 import { ignoreKey } from '~/utils/fuel-intank-ignore'
 import { canRecheck, describeManualError } from '~/utils/fuel-manual'
-import { describeCaughtError, describeListFailure } from '~/utils/api-error'
 import { ONPREM_DTAKO_COMP_ID } from '~/utils/dtako-comps'
 import { b64urlUtf8 } from '~/composables/useTheearthSession'
 import type { FuelStart, FuelIntankRow, FuelCar } from '~/types'
 import type { DvrMapMarker } from '~/components/DvrMap.vue'
+import { describeCaughtError, describeListFailure } from '@ohishi-exp/dtako-kit'
 
 /** start を選ばないとき (最新 100 行) の選択肢の値。reka の Select は空文字の値を持てない */
 const LATEST = '__latest__'

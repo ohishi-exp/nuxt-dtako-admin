@@ -1,11 +1,8 @@
 import type {
   Driver, Vehicle,
-  OperationsResponse, OperationFilter, Operation,
   CsvJsonResponse, CsvType,
   UploadResponse, PendingUpload, RecalculatePendingResult,
-  DailyHoursResponse, DailyHoursFilter,
   EventClassification,
-  WorkTimesResponse,
   RestraintReportFilter, RestraintReportResponse,
   SwitchTenantResponse,
   ScrapeRequest, ScrapeHistoryItem,
@@ -16,7 +13,7 @@ import type {
   FuelManualCandidatesResponse, FuelIntankCreate, FuelIntankRowResponse,
 } from '~/types'
 import { createAuthFetch } from '@ippoan/auth-client'
-import { caughtErrorStatus, describeFetchThrow, describeResponseFailure, pickBodyReason, ResponseFailure } from '~/utils/api-error'
+import { describeResponseFailure, pickBodyReason, ResponseFailure } from '~/utils/api-error'
 import { parseYTimeRowsPreview } from '~/utils/litigation-output'
 import { downloadBlobResponse } from '~/utils/download-blob'
 import { parseViewerComps } from '~/utils/dtako-comps'
@@ -29,6 +26,7 @@ import {
   type DriverMasterRunOutcome,
   type DriverMasterStatusItem,
 } from '~/utils/driver-master-run'
+import { caughtErrorStatus, describeFetchThrow, type DailyHoursFilter, type DailyHoursResponse, type Operation, type OperationFilter, type OperationsResponse, type WorkTimesResponse } from '@ohishi-exp/dtako-kit'
 
 let apiBase = ''
 let getAccessToken: (() => string | null) | null = null

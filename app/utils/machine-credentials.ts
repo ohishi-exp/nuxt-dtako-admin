@@ -12,7 +12,7 @@
  * ★ ohishi-exp/nuxt-leave の `app/utils/machine-credentials.ts` (purpose `leave-scan`) と重複している。
  * 共有の置き場 (`@ippoan/auth-client` 等) が無いので PURPOSE だけ変えた最小の移植。共有化は別件。
  */
-import { caughtErrorStatus, describeCaughtError } from '~/utils/api-error'
+import { caughtErrorStatus, describeCaughtError } from '@ohishi-exp/dtako-kit'
 
 export const PURPOSE = 'fuel-utran'
 

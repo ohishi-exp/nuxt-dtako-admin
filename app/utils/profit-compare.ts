@@ -10,7 +10,7 @@ import type { VehicleDailySlip } from './ichiban'
 import { calcProfitEfficiency, epochToYmd, type ProfitEfficiency } from './ichiban'
 import type { SelectedRowsSummary } from './event-data-table'
 import type { ProfitSnapshot } from './profit-r2'
-import type { OperationListItem } from '~/types'
+import type { OperationListItem } from '@ohishi-exp/dtako-kit'
 
 // --- 伝票のグルーピング (車番+売上年月日、同日複数伝票は運行に集約) ---
 

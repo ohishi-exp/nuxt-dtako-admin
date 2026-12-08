@@ -1,6 +1,6 @@
 import { useAuth } from '@ippoan/auth-client'
-import { caughtErrorStatus } from '~/utils/api-error'
 import { PURPOSE, createMachineCredentialApi, type Fetcher, type MachineCredentialApi, type Purpose } from '~/utils/machine-credentials'
+import { caughtErrorStatus } from '@ohishi-exp/dtako-kit'
 
 /**
  * 機械用の資格情報 (purpose `fuel-utran` / `etc-scan`) の管理 API

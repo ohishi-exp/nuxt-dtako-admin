@@ -64,7 +64,7 @@ export function b64urlUtf8(value: string): string {
  * いたので、**Nitro 経路では日本語が丸ごと消えていた**。`e.message` は ofetch が
  * HTTP の reason phrase から組むもので、**本番は HTTP/3 = reason phrase そのものが
  * 無い**ため `[GET] "…": 503` で終わる (#890 の親コメント、v0.0.563 実測)。
- * ⇒ **文字列である最初の 1 つ**を選ぶ形にした。`app/utils/api-error.ts` の
+ * ⇒ **文字列である最初の 1 つ**を選ぶ形にした。`packages/dtako-kit/src/api-error.ts` の
  * `describeApiError` と**同じ規則・同じ順序** (`error` → `message` → `statusMessage`)。
  * 順序の根拠 (なぜ `message` を `statusMessage` より先に見るか) はそちらの doc を読む。
  *
@@ -88,7 +88,7 @@ export function b64urlUtf8(value: string): string {
 export function theearthSessionErrorMessage(e: unknown): string {
   const data = (e as { data?: { error?: unknown, message?: unknown, statusMessage?: unknown } } | null)?.data
   // ★ `??` で繋がない — Nitro の本文は `error` が真偽値なので `true` で止まる
-  //   (`app/utils/api-error.ts` と同じ罠。Refs #890)。
+  //   (`packages/dtako-kit/src/api-error.ts` と同じ罠。Refs #890)。
   const picked = data ? [data.error, data.message, data.statusMessage].find(v => typeof v === 'string') : undefined
   if (typeof picked === 'string') return picked
   return e instanceof Error ? e.message : String(e)

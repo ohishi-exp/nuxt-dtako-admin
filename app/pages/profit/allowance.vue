@@ -43,7 +43,6 @@
  * 表示側で差し替えると経路だけ直って数え方が置き去りになる。
  */
 import { getOperations, getOperationCsv, getDrivers, currentAccessToken } from '~/utils/api'
-import { describeApiError, describeCaughtError } from '~/utils/api-error'
 
 import {
   ALLOWANCE_RATE_ENDPOINT,
@@ -71,7 +70,7 @@ import type { RateRow } from '~/utils/allowance-rate-master'
 import { readViewerCompId } from '~/utils/kushiro-branch-view'
 import { b64urlUtf8 } from '~/composables/useTheearthSession'
 import { fetchAllPages } from '~/utils/paged-fetch'
-import type { Driver, OperationListItem } from '~/types'
+import type { Driver } from '~/types'
 import { extractAllowanceLegs, extractCarryInUnloads, allowanceForLegs, addressToCity, cityToPlace } from '~/utils/allowance-trips'
 import {
   parseTargets,
@@ -196,6 +195,7 @@ import {
   type VehiclesReconcileResult,
   type LegReconcile,
 } from '~/utils/allowance-ichiban'
+import { describeApiError, describeCaughtError, type OperationListItem } from '@ohishi-exp/dtako-kit'
 
 /**
  * **この画面の「やり直し方」** (Refs #1008)。`describeCaughtError` の `retry` は

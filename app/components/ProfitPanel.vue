@@ -46,7 +46,6 @@ import {
 import type { SelectedRowsSummary, SelectedRowsLocationRange } from '~/utils/event-data-table'
 import type { AllowanceLeg } from '~/utils/allowance-trips'
 import { DATE_SLACK, tradableSlips } from '~/utils/allowance-ichiban'
-import { describeCaughtError } from '~/utils/api-error'
 import { transportSlips } from '~/utils/allowance-relay'
 import { shiftYmd } from '~/utils/profit-compare'
 import {
@@ -85,6 +84,7 @@ import {
   FORCE_MATCH_FROZEN_NOTE,
   type ProfitPanelLeg,
 } from '~/utils/profit-panel-legs'
+import { describeCaughtError } from '@ohishi-exp/dtako-kit'
 
 const props = defineProps<{
   unkoNo: string

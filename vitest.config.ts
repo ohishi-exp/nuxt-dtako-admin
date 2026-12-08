@@ -14,8 +14,8 @@ export default defineVitestConfig({
     coverage: {
       enabled: true,
       provider: 'v8',
-      include: ['app/**/*.ts', 'app/**/*.vue'],
-      exclude: ['app/types/**'],
+      include: ['app/**/*.ts', 'app/**/*.vue', 'packages/dtako-kit/src/**/*.ts'],
+      exclude: ['app/types/**', 'packages/dtako-kit/src/types.ts'],
       reporter: ['text', ['json-summary', { file: 'coverage-summary.json' }], 'json'],
       reportsDirectory: 'coverage',
     },

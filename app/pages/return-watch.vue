@@ -3,10 +3,10 @@
 // ETA は relay の 10 分 tick が出し直しており、この画面は登録・解除と一覧の表示だけ。
 // theearth にはログインしない (viewer 経路。litigation.vue と同じ会社の選び方)。
 import { currentAccessToken, getViewerComps } from '~/utils/api'
-import { describeCaughtError } from '~/utils/api-error'
 import { b64urlUtf8 } from '~/composables/useTheearthSession'
 import { dtakoCompDisplay, pickViewerComp, viewerCompOptions } from '~/utils/dtako-comps'
 import { filterVehicles, groupWatchesByDepot, guessDepotKey, osmEmbedUrl, tripBadge, vehicleLatLng, type ReturnWatchEntry, type ReturnWatchTrips, type ReturnWatchVehicle, type ReturnWatchView } from '~/utils/return-watch'
+import { describeCaughtError } from '@ohishi-exp/dtako-kit'
 
 const VIEWER_COMP_STORAGE_KEY = 'return-watch-viewer-comp'
 const RESTRAINT_VIEWER_COMP_STORAGE_KEY = 'restraint-viewer-comp'
