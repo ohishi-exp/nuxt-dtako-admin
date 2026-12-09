@@ -104,6 +104,14 @@ describe('GET /api/vid-check/map-key — 陽性対照 (塞いだだけで使え�
     expect(res).toEqual({ key: 'AIza-from-store' })
   })
 
+  it('★ 役割が admin でも payroll でもなくても、認証が通れば鍵を返す (Refs ohishi-exp/nuxt-tenko-book#1)', async () => {
+    for (const role of ['viewer', '']) {
+      requireAuthMock.mockResolvedValue({ active: true, email: 'me@example.com', role })
+      const res = await call(eventWith(okEnv({ GOOGLEMAP_KEY_SECRET: { get: async () => 'AIza-from-store' } })))
+      expect(res).toEqual({ key: 'AIza-from-store' })
+    }
+  })
+
   it('binding が文字列 (dev の plain 変数) でもそのまま返す', async () => {
     expect(await call(eventWith(okEnv({ GOOGLEMAP_KEY_SECRET: 'AIza-plain' })))).toEqual({ key: 'AIza-plain' })
   })
