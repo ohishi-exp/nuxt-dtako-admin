@@ -643,6 +643,7 @@ net780-wasm (ohishi-exp/net780-wasm、core/ + wasm/ の 1 repo workspace)
 - Google Maps API key の取得は `/vid-check` と同じ `/api/vid-check/map-key`
   endpoint を共用する (CF Secrets Store binding、endpoint 名は歴史的経緯でこの
   ままだが net780 専用に複製していない)。
+  この口は `requireAuth` だけで役割 (admin / payroll) は問わない (2026-12-09、Refs ohishi-exp/nuxt-tenko-book#1)。
 
 ### CI
 

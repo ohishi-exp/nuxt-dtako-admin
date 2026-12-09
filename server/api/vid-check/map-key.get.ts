@@ -1,6 +1,5 @@
 import { defineEventHandler, createError } from 'h3'
 import { requireAuth } from '@ippoan/auth-client/server'
-import { assertAllowedRole } from '../../utils/require-role'
 import { cfEnv, resolveSecret } from '../../utils/cf-env'
 
 /**
@@ -38,6 +37,10 @@ import { cfEnv, resolveSecret } from '../../utils/cf-env'
  *   `VidMap` / `/rest-map` の**ブラウザだけ**が呼ぶ。relay / cron /
  *   service binding からの呼び出しは無い — `git grep` で確認)。
  *
+ * **役割 (role) は問わない** — ログインしていれば admin / payroll 以外にも鍵を返す。
+ * 同じ画面の GPS の口が役割を問わないのに、地図の鍵だけ 403 で地図が出なかった。
+ * 鍵は referrer 制限つきで画面に出る値 (2026-12-09 ユーザー判断、Refs ohishi-exp/nuxt-tenko-book#1)。
+ *
  * **`process.env.NUXT_PUBLIC_GOOGLEMAP_KEY` フォールバックは残す** — ローカル
  * `nuxt dev` で値が無いときの挙動を変えないため。ただし `INTERNAL_SHARED_SECRET`
  * が無い環境では 503 で止まるので、**素の `nuxt dev` では地図が出なくなる**
@@ -66,8 +69,7 @@ export default defineEventHandler(async (event) => {
       ? env.NUXT_PUBLIC_AUTH_WORKER_URL
       : 'https://auth.ippoan.org'
   // **鍵を読み出す前に認証する。** referrer は名乗れるので、ここが唯一の関門。
-  const auth = await requireAuth(event, { authWorkerUrl, sharedSecret })
-  assertAllowedRole(auth)
+  await requireAuth(event, { authWorkerUrl, sharedSecret })
 
   const binding = env.GOOGLEMAP_KEY_SECRET
   let key: string | null = null

@@ -290,7 +290,7 @@ Google が 2 回出たなら ⑧ が壊れており、そのときは「アプ�
 | `GET /api/kyuyo-master/companies` | `DTAKO_DB` の給与会社マスタ一覧 | 🔒 **→ #988 の 2 本目で塞いだ** |
 | `GET /api/y-time-template` | R2 テンプレ xlsx | 🔒 **→ #988 の 2 本目で塞いだ** |
 | `PUT /api/y-time-template` | R2 テンプレ xlsx を**上書き** | ✍✍ **→ #988 で塞いだ** |
-| `GET /api/vid-check/map-key` | **Google Maps API key を平文で返す** (referrer 制限あり) | 🔒 **→ #988 の 2 本目で塞いだ** |
+| `GET /api/vid-check/map-key` | **Google Maps API key を平文で返す** (referrer 制限あり) | 🔒 **→ #988 の 2 本目で塞いだ** (認証のみ。役割の検査は 2026-12-09 に外した — ログインしていれば役割を問わず返す、Refs ohishi-exp/nuxt-tenko-book#1) |
 | `GET /api/poi/:region` | R2 の POI geojson | 🔒 **→ #988 の 2 本目で塞いだ** |
 | `GET /api/tariff/fare` | 告示209号の公開運賃表 (実害なし) | — (注 1) |
 

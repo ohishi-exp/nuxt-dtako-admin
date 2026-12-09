@@ -49,7 +49,6 @@ import vehicleSettingsExtract from '../../server/api/vehicle-settings/extract.po
 import vehicleSettingsHistory from '../../server/api/vehicle-settings/history.get'
 import vehicleSettingsObject from '../../server/api/vehicle-settings/object.get'
 import vehicleSettingsUnconfirmed from '../../server/api/vehicle-settings/unconfirmed.get'
-import vidCheckMapKey from '../../server/api/vid-check/map-key.get'
 import yTimeExport from '../../server/api/y-time-export.post'
 import yTimeRows from '../../server/api/y-time-rows.post'
 import yTimeTemplateGet from '../../server/api/y-time-template.get'
@@ -78,7 +77,6 @@ const WIRED: [string, unknown][] = [
   ['GET /api/vehicle-settings/history', vehicleSettingsHistory],
   ['GET /api/vehicle-settings/object', vehicleSettingsObject],
   ['GET /api/vehicle-settings/unconfirmed', vehicleSettingsUnconfirmed],
-  ['GET /api/vid-check/map-key', vidCheckMapKey],
   ['POST /api/y-time-export', yTimeExport],
   ['POST /api/y-time-rows', yTimeRows],
   ['GET /api/y-time-template', yTimeTemplateGet],
@@ -132,6 +130,6 @@ describe('role 認可の配線 (Refs #1004)', () => {
 
   it('認可は認証の後 — requireAuth が 401 で投げたら 403 にはしない', async () => {
     requireAuthMock.mockRejectedValue(Object.assign(new Error('Unauthorized'), { statusCode: 401 }))
-    await expect(call(vidCheckMapKey)).rejects.toMatchObject({ statusCode: 401 })
+    await expect(call(yTimeTemplateGet)).rejects.toMatchObject({ statusCode: 401 })
   })
 })
