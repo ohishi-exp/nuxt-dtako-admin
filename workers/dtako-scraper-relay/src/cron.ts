@@ -98,8 +98,10 @@ export const RETURN_ETA_DAILY_CRON = "0 23 * * *";
  * 対象は `VEHICLE_STATE_TARGETS` の会社 (通信の材料 `dtakologs` を入れているのと同じ集合)。
  * 宛先は取り込み失敗メールと同じ KV `scrape_alert_email` (未設定は送らずにログ)。
  * ★ staging には足さない (本番と同じ宛先へ送ってしまうため)。
+ * ★ **曜日は `SUN` と書く。** Cloudflare の cron は曜日が 1 = 日曜〜7 = 土曜で、`0` を受け付けない
+ *   (`0 22 * * 0` で本番 deploy の schedules API が失敗した。数字だと他の cron と 1 ずれるので略号にする)。
  */
-export const VEHICLE_HEALTH_WEEKLY_CRON = "0 22 * * 0";
+export const VEHICLE_HEALTH_WEEKLY_CRON = "0 22 * * SUN";
 
 /** 一番星突合の cron が回す月。当月 + **JST の 15 日まで**は前月も (月初は前月の
  * 一番星側の締めが続いているため)。前月を先に並べる。 */
