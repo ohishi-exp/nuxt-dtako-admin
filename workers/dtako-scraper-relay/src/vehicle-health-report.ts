@@ -143,10 +143,14 @@ export function parseDtakologsCurrent(body: unknown): DtakologCurrentRow[] {
   );
 }
 
-/** 車検証の応答 (`to_jsonb` の行の配列) を検査する。 */
+/**
+ * 車検証の応答を検査する。alc-carins は `{"carInspections": [...]}` (行は `to_jsonb` の列の名前のまま) で返す
+ * (ippoan/alc-carins-worker `car_inspections.rs` の `ListResponse`。配列そのものではない)。
+ */
 export function parseCarInspectionsCurrent(body: unknown): Array<Record<string, unknown>> {
-  if (!Array.isArray(body)) throw new Error("car-inspections/current の応答が配列ではありません");
-  return body.filter((r): r is Record<string, unknown> => typeof r === "object" && r !== null);
+  const list = typeof body === "object" && body !== null ? (body as { carInspections?: unknown }).carInspections : undefined;
+  if (!Array.isArray(list)) throw new Error("car-inspections/current の応答に carInspections の配列がありません");
+  return list.filter((r): r is Record<string, unknown> => typeof r === "object" && r !== null);
 }
 
 /**
