@@ -13,6 +13,8 @@ import {
   NETPRINT_CRON,
   ICHIBAN_MAKECSV_CRON,
   RETURN_ETA_DAILY_CRON,
+  VEHICLE_HEALTH_WEEKLY_CRON,
+  dispatchVehicleHealth,
   ichibanMakecsvMonths,
   RESTRAINT_SYNC_CRON,
   currentYmJst,
@@ -628,6 +630,37 @@ describe('runScheduledCron: 帰着予定の日次一覧', () => {
   it('VEHICLE_STATE_TARGETS 未設定は skip', async () => {
     const results = await runScheduledCron(RETURN_ETA_DAILY_CRON, {}, okDoCall([]), new Date())
     expect(results).toEqual([{ kind: 'return-eta-daily', target: '*', ok: true, detail: 'VEHICLE_STATE_TARGETS 未設定のため skip' }])
+  })
+})
+
+describe('runScheduledCron: 週 1 の車両点検メール', () => {
+  it('月曜 7:00 JST (日曜 22:00 UTC) の式で、VEHICLE_STATE_TARGETS の会社ごとに send=1 で DO を叩く', async () => {
+    expect(VEHICLE_HEALTH_WEEKLY_CRON).toBe('0 22 * * 0')
+    const calls: { doKey: string; path: string; body: Record<string, string> }[] = []
+    const results = await runScheduledCron(VEHICLE_HEALTH_WEEKLY_CRON, { vehicleStateTargetsRaw: '[{"comp_id":"00000001"}]' }, okDoCall(calls), new Date())
+    expect(calls).toEqual([{ doKey: 'scraper-comp-00000001', path: '/cron/vehicle-health', body: { comp_id: '00000001', send: '1' } }])
+    expect(results).toEqual([expect.objectContaining({ kind: 'vehicle-health', target: '00000001', ok: true })])
+  })
+
+  it('VEHICLE_STATE_TARGETS 未設定は skip', async () => {
+    const results = await runScheduledCron(VEHICLE_HEALTH_WEEKLY_CRON, {}, okDoCall([]), new Date())
+    expect(results).toEqual([{ kind: 'vehicle-health', target: '*', ok: true, detail: 'VEHICLE_STATE_TARGETS 未設定のため skip' }])
+  })
+
+  it('手動 (send=false) は send=0 を渡し、DO の本文は切り詰めずに detail へ載せる', async () => {
+    const long = 'x'.repeat(1000)
+    const results = await dispatchVehicleHealth([{ comp_id: '00000001' }], false, async (doKey, path, body) => {
+      expect(body).toEqual({ comp_id: '00000001', send: '0' })
+      return { ok: true, status: 200, text: long }
+    })
+    expect(results).toEqual([{ kind: 'vehicle-health', target: '00000001', ok: true, detail: `HTTP 200: ${long}` }])
+  })
+
+  it('DO 呼び出しの失敗は 1 社ぶん ok:false で数える (Error / それ以外)', async () => {
+    const r1 = await dispatchVehicleHealth([{ comp_id: '00000001' }], true, async () => { throw new Error('boom') })
+    expect(r1).toEqual([{ kind: 'vehicle-health', target: '00000001', ok: false, detail: 'boom' }])
+    const r2 = await dispatchVehicleHealth([{ comp_id: '00000001' }], true, async () => { throw 'str' })
+    expect(r2).toEqual([{ kind: 'vehicle-health', target: '00000001', ok: false, detail: 'str' }])
   })
 })
 
