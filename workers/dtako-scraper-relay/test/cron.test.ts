@@ -635,7 +635,7 @@ describe('runScheduledCron: 帰着予定の日次一覧', () => {
 
 describe('runScheduledCron: 週 1 の車両点検メール', () => {
   it('月曜 7:00 JST (日曜 22:00 UTC) の式で、VEHICLE_STATE_TARGETS の会社ごとに send=1 で DO を叩く', async () => {
-    expect(VEHICLE_HEALTH_WEEKLY_CRON).toBe('0 22 * * 0')
+    expect(VEHICLE_HEALTH_WEEKLY_CRON).toBe('0 22 * * SUN')
     const calls: { doKey: string; path: string; body: Record<string, string> }[] = []
     const results = await runScheduledCron(VEHICLE_HEALTH_WEEKLY_CRON, { vehicleStateTargetsRaw: '[{"comp_id":"00000001"}]' }, okDoCall(calls), new Date())
     expect(calls).toEqual([{ doKey: 'scraper-comp-00000001', path: '/cron/vehicle-health', body: { comp_id: '00000001', send: '1' } }])
