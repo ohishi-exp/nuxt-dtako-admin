@@ -5777,6 +5777,15 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     if (url.pathname === "/restraint-api/wage-master/csv" && request.method === "POST") {
       return this.handleWageMasterCsvImport(record!, request);
     }
+    // ---- 週 1 の車両点検メール (通信 2 か月以上なし かつ 車検切れ) の画面。comp は viewer 認可の record.compId だけ ----
+    // 一覧を見るだけ (送らない)。alc を 2 本 GET で読むだけで theearth には触らない。
+    if (url.pathname === "/restraint-api/vehicle-health" && request.method === "GET") {
+      return this.runVehicleHealth(record!.compId, false);
+    }
+    // 毎週月曜 7:00 と同じ 1 通を今すぐ送る。宛先は KV scrape_alert_email 固定で、画面から宛先は選べない。
+    if (url.pathname === "/restraint-api/vehicle-health/notify" && request.method === "POST") {
+      return this.runVehicleHealth(record!.compId, true);
+    }
     // ---- 監視対象車両の帰着予定 (D1)。comp は viewer 認可で決まった record.compId だけ ----
     // 毎朝 8:00 の一覧と同じ 1 通を今すぐ送る (宛先の確認・臨時の共有用)。宛先は RETURN_ETA_TARGET 固定で、
     // 画面から宛先は選べない。comp は viewer 認可の record.compId だけ。
@@ -7995,6 +8004,14 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
     const compId = typeof body.comp_id === "string" ? body.comp_id.trim() : "";
     if (!compId) return dvrJsonError(400, "comp_id は必須です");
+    return this.runVehicleHealth(compId, body.send === "1");
+  }
+
+  /**
+   * 一覧を組み、`send` なら取り込み失敗メールと同じ宛先へ送る。cron・手動の口 (`/cron/vehicle-health`) と
+   * 画面 (`/restraint-api/vehicle-health`・`/notify`。comp は viewer 認可の record.compId だけ) の共通部分。
+   */
+  private async runVehicleHealth(compId: string, send: boolean): Promise<Response> {
     const account = await this.resolveAccount(compId);
     if (!account) {
       return Response.json({ error: `comp_id=${compId} が DTAKO_ACCOUNTS に見つかりません` }, { status: 500 });
@@ -8008,7 +8025,6 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       console.error(JSON.stringify({ vehicle_health: "failed", comp_id: compId, error }));
       return Response.json({ ok: false, comp_id: compId, error }, { status: 502 });
     }
-    const send = body.send === "1";
     if (send) {
       const mail = buildVehicleHealthMail(report);
       await sendScrapeAlertEmail(scrapeAlertEmailDeps(this.env), mail.subject, mail.body, {
