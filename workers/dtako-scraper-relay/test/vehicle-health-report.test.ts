@@ -61,12 +61,15 @@ describe('monthsBefore', () => {
 describe('parseDtakologsCurrent / parseCarInspectionsCurrent', () => {
   it('配列でなければ throw (「0 件」と取り違えない)', () => {
     expect(() => parseDtakologsCurrent({})).toThrow(/配列ではありません/)
-    expect(() => parseCarInspectionsCurrent(null)).toThrow(/配列ではありません/)
+    expect(() => parseCarInspectionsCurrent(null)).toThrow(/carInspections の配列がありません/)
+    // alc-carins は配列を包んで返す。素の配列は形が違う (本番で 502 になった形)
+    expect(() => parseCarInspectionsCurrent([{ EntryNoCarNo: 'x' }])).toThrow(/carInspections の配列がありません/)
+    expect(() => parseCarInspectionsCurrent({ carInspections: {} })).toThrow(/carInspections の配列がありません/)
   })
   it('使う列の揃わない行は捨てる', () => {
     const ok = log(1, 'テスト100あ0001', '2026-09-01T00:00:00+09:00')
     expect(parseDtakologsCurrent([ok, null, 1, { VehicleCD: '1', VehicleName: 'x', DataDateTime: 'y' }, { VehicleCD: 1, VehicleName: 2, DataDateTime: 'y' }, { VehicleCD: 1, VehicleName: 'x', DataDateTime: 3 }])).toEqual([ok])
-    expect(parseCarInspectionsCurrent([{ a: 1 }, null, 'x'])).toEqual([{ a: 1 }])
+    expect(parseCarInspectionsCurrent({ carInspections: [{ a: 1 }, null, 'x'] })).toEqual([{ a: 1 }])
   })
 })
 
@@ -167,7 +170,7 @@ describe('loadVehicleHealthReport', () => {
   it('2 本を GET で、渡された tenant で読み、一覧を組む', async () => {
     const { rpc, calls } = rpcOf({
       '/api/dtako-logs/current': { status: 200, body: JSON.stringify([log(1, 'テスト100あ0001', '2026-08-01T10:00:00+09:00')]) },
-      '/api/car-inspections/current': { status: 200, body: JSON.stringify([{ EntryNoCarNo: 'テスト100あ0001', TwodimensionCodeInfoValidPeriodExpirdate: '261001' }]) },
+      '/api/car-inspections/current': { status: 200, body: JSON.stringify({ carInspections: [{ EntryNoCarNo: 'テスト100あ0001', TwodimensionCodeInfoValidPeriodExpirdate: '261001' }] }) },
     })
     const r = await loadVehicleHealthReport(rpc, 'tenant-x', NOW)
     expect(calls).toEqual([
