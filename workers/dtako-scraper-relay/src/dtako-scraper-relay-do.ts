@@ -120,6 +120,11 @@ import {
   type AlcTenantDataForwarder,
 } from "./alc-tenant-rpc";
 import {
+  buildVehicleHealthMail,
+  loadVehicleHealthReport,
+  type VehicleHealthReport,
+} from "./vehicle-health-report";
+import {
   chunkUpsertItems,
   countRetired,
   fetchDriverMaster,
@@ -1504,6 +1509,11 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     // 帰着予定の一覧を毎朝 1 通 (`RETURN_ETA_DAILY_CRON`)。D1 を読んで送るだけで theearth には触らない。
     if (url.pathname === "/cron/return-eta-daily" && request.method === "POST") {
       return this.handleCronReturnEtaDaily(request);
+    }
+
+    // 週 1 の車両点検メール (`VEHICLE_HEALTH_WEEKLY_CRON`) と手動の口。alc を 2 本読むだけで theearth には触らない。
+    if (url.pathname === "/cron/vehicle-health" && request.method === "POST") {
+      return this.handleCronVehicleHealth(request);
     }
 
     // 直近 1 回の車輌動態取り込みの結末を読む。cron の実行履歴は Cloudflare 側から
@@ -7969,6 +7979,46 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     const compId = typeof body.comp_id === "string" ? body.comp_id.trim() : "";
     if (!compId) return dvrJsonError(400, "comp_id は必須です");
     return this.sendReturnEtaDaily(compId, "cron");
+  }
+
+  /**
+   * 週 1 の車両点検メール (`vehicle-health-report.ts`)。body は `{comp_id, send}` (`send` は "1" で送る)。
+   * tenant は `DTAKO_ACCOUNTS` の値だけ (body からは作らない)。応答は一覧そのもの (`mail_attempted` つき)。
+   * 送信は取り込み失敗メールと同じ宛先 (KV `scrape_alert_email`) へ best-effort。
+   */
+  private async handleCronVehicleHealth(request: Request): Promise<Response> {
+    let body: { comp_id?: unknown; send?: unknown };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return dvrJsonError(400, "body must be JSON");
+    }
+    const compId = typeof body.comp_id === "string" ? body.comp_id.trim() : "";
+    if (!compId) return dvrJsonError(400, "comp_id は必須です");
+    const account = await this.resolveAccount(compId);
+    if (!account) {
+      return Response.json({ error: `comp_id=${compId} が DTAKO_ACCOUNTS に見つかりません` }, { status: 500 });
+    }
+    let report: VehicleHealthReport;
+    try {
+      const rpc = requireAlcTenantForwarder(this.env.AUTH_WORKER_RPC);
+      report = await loadVehicleHealthReport(rpc, account.tenant_id, new Date());
+    } catch (err) {
+      const error = describeUnknownError(err);
+      console.error(JSON.stringify({ vehicle_health: "failed", comp_id: compId, error }));
+      return Response.json({ ok: false, comp_id: compId, error }, { status: 502 });
+    }
+    const send = body.send === "1";
+    if (send) {
+      const mail = buildVehicleHealthMail(report);
+      await sendScrapeAlertEmail(scrapeAlertEmailDeps(this.env), mail.subject, mail.body, {
+        vehicle_health: "mail",
+        comp_id: compId,
+      });
+    }
+    console.log(JSON.stringify({ vehicle_health: "done", comp_id: compId, mail_attempted: send, rows: report.rows.length, stale: report.stale }));
+    // 送信は best-effort (届いたかは分からない) ので「送った」とは書かない
+    return Response.json({ ok: true, comp_id: compId, mail_attempted: send, ...report });
   }
 
   /** 監視中の一覧を 1 通送る。毎朝の cron と画面の「今すぐ送る」の共通部分。監視中が 0 台なら送らない。 */

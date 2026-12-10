@@ -41,6 +41,7 @@ import {
   dispatchNetprintTargets,
   NETPRINT_TARGETS_KV_KEY,
   dispatchCompIdTargets,
+  dispatchVehicleHealth,
   dispatchEtcAccounts,
   parseDtakoAccounts,
   parseEtcAccounts,
@@ -386,6 +387,13 @@ export default {
       // 転送する — 実機確認が「cron でだけ通る道」にならないようにするため
       // (driver-master-run / netprint-run と同じ流儀)
       return handleVehicleStateRun(request, env);
+    }
+
+    if (url.pathname === "/kintai-relay/vehicle-health-report" && request.method === "POST") {
+      // 週 1 の車両点検メール (通信 2 か月以上なし かつ 車検切れ) を今すぐ組む。既定は一覧を
+      // 返すだけ、`send: true` で今すぐメールも送る (MCP の run_vehicle_health_report)。
+      // cron と同じ dispatchVehicleHealth → DO /cron/vehicle-health を通る
+      return handleVehicleHealthReport(request, env);
     }
 
     if (url.pathname === "/kintai-relay/vehicle-state-status" && request.method === "POST") {
@@ -1670,6 +1678,68 @@ export async function handleVehicleStateRun(
   );
 
   // 1 社でも通れば 200、**全社失敗のときだけ 502** (`handleDriverMasterRun` と同じ)。
+  return new Response(JSON.stringify({ results }), {
+    status: results.some((r) => r.ok) ? 200 : 502,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  });
+}
+
+/**
+ * `POST /kintai-relay/vehicle-health-report` — 週 1 の車両点検メール (月曜 7:00 JST の cron) と
+ * 同じ一覧を今すぐ組む手動口。body は `{comp_id?, send?}`。
+ *
+ * - `send` が `true` のときだけメールも送る (即時送信)。既定は一覧を返すだけ (送らない)
+ * - cron と**同じ関数** (`dispatchVehicleHealth`) で同じ DO route へ渡す
+ * - alc を 2 本 GET で読むだけで theearth にはログインしない (連打しても誰も蹴らない)
+ * - `comp_id` 省略時は `VEHICLE_STATE_TARGETS` の会社。0 件は 404 (手で押して「何も起きない」を返さない。
+ *   `handleVehicleStateRun` と同じ)
+ * - 応答の `results[].detail` は `HTTP {status}: {DO の JSON 本文}` (一覧が入る)
+ */
+export async function handleVehicleHealthReport(request: Request, env: RelayWorkerEnv): Promise<Response> {
+  const fail = (status: number, error: string) =>
+    new Response(JSON.stringify({ error }), {
+      status,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
+
+  const proxySecret = await resolveSecretBinding(env.INTERNAL_SHARED_SECRET);
+  if (!proxySecret) return fail(503, "kintai-relay not configured");
+  const caller = request.headers.get("X-Alc-Proxy-Secret") ?? "";
+  if (!constantTimeEquals(caller, proxySecret)) return fail(401, "Unauthorized");
+
+  let body: { comp_id?: unknown; send?: unknown };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return fail(400, "body must be JSON");
+  }
+  const compId = typeof body.comp_id === "string" ? body.comp_id.trim() : "";
+
+  let targets: CompIdTarget[];
+  if (compId) {
+    targets = [{ comp_id: compId }];
+  } else {
+    const targetsRaw = await resolveVehicleStateTargetsRaw(env.DTAKO_CONFIG_KV, env.VEHICLE_STATE_TARGETS);
+    try {
+      targets = parseVehicleStateTargets(targetsRaw);
+    } catch (err) {
+      return fail(503, err instanceof Error ? err.message : String(err));
+    }
+    if (targets.length === 0) {
+      return fail(404, "VEHICLE_STATE_TARGETS が未設定です (comp_id を明示すれば 1 社だけ組みます)");
+    }
+  }
+
+  const results = await dispatchVehicleHealth(targets, body.send === true, async (doKey, path, doBody) => {
+    const id = env.RELAY.idFromName(doKey);
+    const res = await env.RELAY.get(id).fetch(`https://relay.internal${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(doBody),
+    });
+    return { ok: res.ok, status: res.status, text: await res.text() };
+  });
+
   return new Response(JSON.stringify({ results }), {
     status: results.some((r) => r.ok) ? 200 : 502,
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },

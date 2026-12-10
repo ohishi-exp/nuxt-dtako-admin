@@ -184,6 +184,11 @@ service = "nuxt-dtako-admin-scraper-relay-tail"
 #                          対象は KINTAI_COMP_ID の 1 社。実行のたび成否をメールで送る
 #                          (KV scrape_alert_email の宛先)。★ **staging には足さない** —
 #                          本番と同じ社内の取り込みフォルダへ書く口なので。
+# - "0 22 * * 0"         = 毎週月曜 07:00 JST。週 1 の車両点検メール (デジタコの通信が 2 か月以上
+#                          途絶え、かつ車検が切れている車両の一覧、`vehicle-health-report.ts`)。
+#                          材料は alc の 2 本 (auth-worker の RPC で GET) だけで theearth には触らない。
+#                          対象は VEHICLE_STATE_TARGETS の会社、宛先は KV scrape_alert_email。
+#                          ★ **staging には足さない** — 本番と同じ宛先へ送ってしまうため。
 [triggers]
 crons = [
   "0 16 * * *",
@@ -194,6 +199,7 @@ crons = [
   "*/10 * * * *",
   "0 20 * * *",
   "0 23 * * *",
+  "0 22 * * 0",
 ]
 
 # ETC 明細 CSV の保存先 (app 本体の DTAKO_R2 と同じ dtako-uploads bucket)。
@@ -369,10 +375,10 @@ enabled = true
 [[env.staging.tail_consumers]]
 service = "nuxt-dtako-admin-scraper-relay-tail-staging"
 
-# ★ 本番 [triggers] の 8 本のうち 5 本を**意図的に外している** — 日次 (下記) と
+# ★ 本番 [triggers] の 9 本のうち 6 本を**意図的に外している** — 日次 (下記) と
 # "0 22,3,6,8,10 * * *" (乗務員マスタ同期、Refs ippoan/alc-app-s3#125) と
 # "*/10 * * * *" (DVR 取り込み、Refs #1094) と "0 20 * * *" (一番星突合の CSV 書き出し) と
-# "0 23 * * *" (帰着予定の日次通知)。
+# "0 23 * * *" (帰着予定の日次通知) と "0 22 * * 0" (週 1 の車両点検メール)。
 # 理由の本体は top-level [triggers] の各 cron の項に書いてある (「staging には足さない」と明記)。
 #
 # ★ **dtako 日次 "0 16 * * *" は staging から外した** (Refs ippoan/rust-alc-api#725)。

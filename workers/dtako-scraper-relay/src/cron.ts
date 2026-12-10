@@ -91,6 +91,15 @@ export const ICHIBAN_MAKECSV_CRON = "0 20 * * *";
  * ★ staging には足さない (本番と同じ宛先へ送ってしまうため)。
  */
 export const RETURN_ETA_DAILY_CRON = "0 23 * * *";
+/**
+ * 週 1 の車両点検メール (デジタコの通信が 2 か月以上途絶え、かつ車検が切れている車両の一覧、
+ * `vehicle-health-report.ts`) の cron 式 (UTC)。**毎週月曜 7:00 JST** (ユーザー決定) = 日曜 22:00 UTC。
+ * 材料は alc の 2 本 (auth-worker の RPC で GET) だけで theearth には触らない。
+ * 対象は `VEHICLE_STATE_TARGETS` の会社 (通信の材料 `dtakologs` を入れているのと同じ集合)。
+ * 宛先は取り込み失敗メールと同じ KV `scrape_alert_email` (未設定は送らずにログ)。
+ * ★ staging には足さない (本番と同じ宛先へ送ってしまうため)。
+ */
+export const VEHICLE_HEALTH_WEEKLY_CRON = "0 22 * * 0";
 
 /** 一番星突合の cron が回す月。当月 + **JST の 15 日まで**は前月も (月初は前月の
  * 一番星側の締めが続いているため)。前月を先に並べる。 */
@@ -511,7 +520,7 @@ export async function dispatchEtcAccounts(
 export const DTAKO_ACCOUNTS_EMPTY_DETAIL = "DTAKO_ACCOUNTS 未設定のため skip";
 
 export interface CronRunResult {
-  kind: "dtako" | "etc" | "restraint" | "netprint" | "driver-master" | "dvr" | "vehicle-state" | "ichiban-makecsv" | "return-eta-daily" | "none";
+  kind: "dtako" | "etc" | "restraint" | "netprint" | "driver-master" | "dvr" | "vehicle-state" | "ichiban-makecsv" | "return-eta-daily" | "vehicle-health" | "none";
   target: string;
   ok: boolean;
   detail: string;
@@ -826,5 +835,43 @@ export async function runScheduledCron(
     );
   }
 
+  if (cron === VEHICLE_HEALTH_WEEKLY_CRON) {
+    return dispatchVehicleHealth(parseVehicleStateTargets(env.vehicleStateTargetsRaw), true, callDo);
+  }
+
   return [{ kind: "none", target: cron, ok: false, detail: "未知の cron 式です (wrangler.toml の triggers と cron.ts の定数がズレています)" }];
+}
+
+/**
+ * 週 1 の車両点検メールを会社ごとに DO の `/cron/vehicle-health` へ渡す。
+ * cron (`send = true`) と手動の口 (`POST /kintai-relay/vehicle-health-report`。既定は
+ * `send = false` = 一覧だけ返して送らない) が**同じ関数**を通る (cron でだけ通る道を作らない)。
+ * 応答の `detail` は DO の JSON 本文をそのまま (一覧が入る。切り詰めない)。
+ */
+export async function dispatchVehicleHealth(
+  targets: CompIdTarget[],
+  send: boolean,
+  callDo: CronDoCall,
+): Promise<CronRunResult[]> {
+  if (targets.length === 0) {
+    return [{ kind: "vehicle-health", target: "*", ok: true, detail: "VEHICLE_STATE_TARGETS 未設定のため skip" }];
+  }
+  return Promise.all(
+    targets.map(async (target): Promise<CronRunResult> => {
+      try {
+        const res = await callDo(`scraper-comp-${target.comp_id}`, "/cron/vehicle-health", {
+          comp_id: target.comp_id,
+          send: send ? "1" : "0",
+        });
+        return { kind: "vehicle-health", target: target.comp_id, ok: res.ok, detail: `HTTP ${res.status}: ${res.text}` };
+      } catch (err) {
+        return {
+          kind: "vehicle-health",
+          target: target.comp_id,
+          ok: false,
+          detail: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }),
+  );
 }

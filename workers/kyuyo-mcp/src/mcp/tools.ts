@@ -2408,6 +2408,80 @@ export const runVehicleStateSyncTool = {
   },
 };
 
+// ── run_vehicle_health_report ────────────────────────────────────────────────
+
+const runVehicleHealthReportArgs = z
+  .object({
+    comp_id: z
+      .string()
+      .regex(/^\d{8}$/)
+      .optional()
+      .describe(
+        "会社 (8桁の数字)。**省略すると relay の VEHICLE_STATE_TARGETS が名指しした会社** " +
+          "(未設定なら 404)",
+      ),
+    send: z
+      .boolean()
+      .optional()
+      .describe(
+        "true で**今すぐメールも送る** (宛先は取り込み失敗メールと同じ KV scrape_alert_email)。" +
+          "省略 / false は一覧を返すだけで送らない",
+      ),
+  })
+  .strict();
+
+/** relay の `detail` (`HTTP {status}: {DO の JSON}`) から一覧を取り出す。読めなければ undefined。 */
+function parseVehicleHealthDetail(detail: unknown): unknown {
+  if (typeof detail !== "string") return undefined;
+  const m = /^HTTP \d+: ([\s\S]*)$/.exec(detail);
+  if (!m) return undefined;
+  try {
+    return JSON.parse(m[1]!) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 週 1 の車両点検メール (デジタコの通信が 2 か月以上途絶え、かつ車検が切れている車両の一覧。
+ * 毎週月曜 7:00 JST の cron) と同じ一覧を今すぐ組む。`send: true` で今すぐ送る。
+ *
+ * relay の `POST /kintai-relay/vehicle-health-report` を X-Alc-Proxy-Secret で叩くだけ —
+ * 組み立ては relay の `vehicle-health-report.ts`。**theearth にはログインしない**
+ * (alc の `dtako-logs/current` と `car-inspections/current` を読むだけ)。
+ */
+export const runVehicleHealthReportTool = {
+  name: "run_vehicle_health_report",
+  description:
+    "デジタコの通信が 2 か月以上なく (alc の車両ごとの最終データ時刻)、**かつ**車検が切れている " +
+    "(carins.ippoan.org の車検証の有効期限) 車両の一覧を今すぐ組む。毎週月曜 7:00 JST に " +
+    "取り込み失敗メールと同じ宛先へ送っているメールと同じ中身。**既定は一覧を返すだけで送らない。" +
+    "send: true で今すぐメールも送る。** theearth にはログインしない (連打しても誰も蹴らない)。" +
+    "応答は `{results:[{kind,target,ok,detail,report}]}`。report は `{as_of, stale_before, " +
+    "vehicles, inspections, stale, rows:[{vehicle_cd,vehicle_name,last_data_at,expires_on}], " +
+    "unjudged:[{…, reason: no_inspection | expiry_unknown}], mail_attempted}`。" +
+    "unjudged は通信 2 か月以上なしだが車検証と照合できない / 期限が読めない車両。" +
+    "**mail_attempted は送信を試みたかであって届いたかではない** (宛先未設定なら relay のログに出るだけ)。",
+  inputSchema: runVehicleHealthReportArgs,
+  // **write tool。** send: true でメールを外へ送るので read tool と同じ扱いにしない
+  requiresScope: "mcp.write",
+  execute: async (env: Env, args: z.infer<typeof runVehicleHealthReportArgs>) => {
+    const out = (await callRelay(
+      env,
+      "/kintai-relay/vehicle-health-report",
+      { ...(args.comp_id ? { comp_id: args.comp_id } : {}), send: args.send === true },
+      { maxChars: RELAY_ERROR_MAX_CHARS },
+    )) as { results?: Array<Record<string, unknown>> };
+    if (!Array.isArray(out?.results)) return out;
+    return {
+      results: out.results.map((r) => {
+        const report = parseVehicleHealthDetail(r.detail);
+        return report === undefined ? r : { ...r, detail: undefined, report };
+      }),
+    };
+  },
+};
+
 // ── run_etc_scrape ───────────────────────────────────────────────────────────
 
 /** ETC アカウントの user_id を末尾 4 桁だけにする (relay の `maskUserId` と同じ形)。 */
@@ -4063,6 +4137,7 @@ export const ALL_TOOLS: ToolEntry<z.ZodTypeAny>[] = [
   runDriverMasterSyncTool as unknown as ToolEntry<z.ZodTypeAny>,
   getDriverMasterStatusTool as unknown as ToolEntry<z.ZodTypeAny>,
   runVehicleStateSyncTool as unknown as ToolEntry<z.ZodTypeAny>,
+  runVehicleHealthReportTool as unknown as ToolEntry<z.ZodTypeAny>,
   runEtcScrapeTool as unknown as ToolEntry<z.ZodTypeAny>,
   runEtcRunConfirmTool as unknown as ToolEntry<z.ZodTypeAny>,
   getEtcAccountsTool as unknown as ToolEntry<z.ZodTypeAny>,
