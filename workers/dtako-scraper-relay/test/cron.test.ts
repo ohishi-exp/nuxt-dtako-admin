@@ -620,7 +620,7 @@ describe('runScheduledCron: 一番星突合の CSV 書き出し', () => {
 
 describe('runScheduledCron: 帰着予定の日次一覧', () => {
   it('JST 8:00 の式で、VEHICLE_STATE_TARGETS の会社ごとに DO を叩く', async () => {
-    expect(RETURN_ETA_DAILY_CRON).toBe('0 23 * * *')
+    expect(RETURN_ETA_DAILY_CRON).toBe('0 22 * * *')
     const calls: { doKey: string; path: string; body: Record<string, string> }[] = []
     const results = await runScheduledCron(RETURN_ETA_DAILY_CRON, { vehicleStateTargetsRaw: '[{"comp_id":"27324455"}]' }, okDoCall(calls), new Date())
     expect(calls).toEqual([{ doKey: 'scraper-comp-27324455', path: '/cron/return-eta-daily', body: { comp_id: '27324455' } }])
