@@ -161,7 +161,11 @@ function makeDO(
       ): Promise<Response>
     }
   ).runDriverMasterSync.bind(relay)
-  return { calls, run, stored }
+  const licenseExpiry = (body: Record<string, unknown>) =>
+    (relay as unknown as { handleCronLicenseExpiry(r: Request): Promise<Response> }).handleCronLicenseExpiry(
+      new Request('https://relay.internal/cron/license-expiry', { method: 'POST', body: JSON.stringify(body) }),
+    )
+  return { calls, run, stored, licenseExpiry }
 }
 
 const ACCOUNT = ACCOUNTS[0]!
@@ -237,6 +241,80 @@ describe('DtakoScraperRelayDO#runDriverMasterSync — 免許証の有効期限�
     expect(res.status).toBe(502)
     expect(mail).toHaveLength(1)
     expect(mail[0]!.raw).not.toContain('確認できませんでした')
+  })
+
+  it('★ 同期のたびに一覧を 1 件残し、応答にも載せる (メールの無い回も)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-10T22:00:00Z'))
+    stubTheearth(ROWS)
+    const mail: Array<{ from: string; to: string; raw: string }> = []
+    const { run, stored } = makeDO({ status: 200, body: '{"created":0,"updated":4,"skipped":[]}' }, undefined, mail)
+
+    const res = await run(ACCOUNT, 'cron')
+
+    expect(mail).toHaveLength(0)
+    const snap = stored.get('license_expiry_last') as { today: string; limit: string; expired: Array<{ code: string }>; soon: Array<{ code: string }> }
+    expect(snap).toMatchObject({ as_of: '2026-12-10T22:00:00.000Z', today: '2026-12-11', limit: '2027-01-11', unregistered: 0 })
+    expect(snap.expired.map((e) => e.code)).toEqual(['1001'])
+    expect(snap.soon.map((e) => e.code)).toEqual(['1002'])
+    expect(((await res.json()) as { license_expiry: unknown }).license_expiry).toEqual(snap)
+  })
+
+  it('/cron/license-expiry: 既定は残った一覧を返すだけ (theearth・alc・メールに触らない)', async () => {
+    const mail: Array<{ from: string; to: string; raw: string }> = []
+    const { calls, stored, licenseExpiry } = makeDO({ status: 200, body: '{}' }, undefined, mail)
+    vi.stubGlobal('fetch', async () => {
+      throw new Error('theearth に触った')
+    })
+    const empty = (await (await licenseExpiry({ comp_id: COMP_ID })).json()) as Record<string, unknown>
+    expect(empty).toEqual({ ok: true, comp_id: COMP_ID, mail_attempted: false, license_expiry: null })
+
+    stored.set('license_expiry_last', { as_of: 'x', today: '2026-12-11', limit: '2027-01-11', expired: [], soon: [], unregistered: 0 })
+    const res = await licenseExpiry({ comp_id: COMP_ID })
+    expect(((await res.json()) as { license_expiry: { today: string } }).license_expiry.today).toBe('2026-12-11')
+    expect(calls).toHaveLength(0)
+    expect(mail).toHaveLength(0)
+  })
+
+  it('/cron/license-expiry: send "1" は同期を走らせて 1 通送り、新しい一覧を返す', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-10T22:00:00Z'))
+    stubTheearth(ROWS)
+    const mail: Array<{ from: string; to: string; raw: string }> = []
+    const { calls, licenseExpiry } = makeDO({ status: 200, body: '{"created":0,"updated":4,"skipped":[]}' }, undefined, mail)
+
+    const res = await licenseExpiry({ comp_id: COMP_ID, send: '1' })
+
+    expect(res.status).toBe(200)
+    expect(calls).toHaveLength(1)
+    expect(mail).toHaveLength(1)
+    const body = (await res.json()) as { ok: boolean; mail_attempted: boolean; license_expiry: { expired: Array<{ code: string }> } }
+    expect(body.ok).toBe(true)
+    expect(body.mail_attempted).toBe(true)
+    expect(body.license_expiry.expired.map((e) => e.code)).toEqual(['1001'])
+  })
+
+  it('/cron/license-expiry: 同期が落ちたら 502 + error (「確認できず」の 1 通は送っている)', async () => {
+    stubTheearth([])
+    const mail: Array<{ from: string; to: string; raw: string }> = []
+    const { licenseExpiry } = makeDO({ status: 200, body: '{}' }, undefined, mail)
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const res = await licenseExpiry({ comp_id: COMP_ID, send: '1' })
+    spy.mockRestore()
+
+    expect(res.status).toBe(502)
+    const body = (await res.json()) as { ok: boolean; error: string; license_expiry: unknown }
+    expect(body.ok).toBe(false)
+    expect(body.error).toBeTruthy()
+    expect(body.license_expiry).toBeNull()
+    expect(mail).toHaveLength(1)
+  })
+
+  it('/cron/license-expiry: comp_id 無しは 400、未知の会社は 500', async () => {
+    const { licenseExpiry } = makeDO({ status: 200, body: '{}' })
+    expect((await licenseExpiry({})).status).toBe(400)
+    expect((await licenseExpiry({ comp_id: '00000000', send: '1' })).status).toBe(500)
   })
 
   it('license_mail の無い回は送らない', async () => {

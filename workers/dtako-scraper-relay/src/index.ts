@@ -389,6 +389,12 @@ export default {
       return handleVehicleStateRun(request, env);
     }
 
+    if (url.pathname === "/kintai-relay/license-expiry" && request.method === "POST") {
+      // 免許証の有効期限 (期限切れ・1 か月以内) の一覧。既定は直近の同期の一覧を返すだけ、`send: true` で
+      // 乗務員マスタ同期を 1 回走らせて毎朝 7 時と同じ 1 通を今すぐ送る (MCP の run_license_expiry_mail)
+      return handleLicenseExpiry(request, env);
+    }
+
     if (url.pathname === "/kintai-relay/vehicle-health-report" && request.method === "POST") {
       // 週 1 の車両点検メール (通信 2 か月以上なし かつ 車検切れ) を今すぐ組む。既定は一覧を
       // 返すだけ、`send: true` で今すぐメールも送る (MCP の run_vehicle_health_report)。
@@ -1680,6 +1686,49 @@ export async function handleVehicleStateRun(
   // 1 社でも通れば 200、**全社失敗のときだけ 502** (`handleDriverMasterRun` と同じ)。
   return new Response(JSON.stringify({ results }), {
     status: results.some((r) => r.ok) ? 200 : 502,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  });
+}
+
+/**
+ * `POST /kintai-relay/license-expiry` — 免許証の有効期限の一覧 (毎朝 7 時のメールと同じ中身) を返す手動口。
+ * body は `{comp_id, send?}`。**comp_id は必須** (全社ループは作らない。`run_driver_master_sync` と同じ)。
+ *
+ * - 既定は直近の乗務員マスタ同期が残した一覧を返すだけ (theearth にログインしない)
+ * - `send` が `true` のときだけ、同期を 1 回走らせて今すぐ 1 通送る (DO `/cron/license-expiry`)
+ * - DO へ渡すのは comp_id と send だけ (tenant は DO が DTAKO_ACCOUNTS から引く)
+ */
+export async function handleLicenseExpiry(request: Request, env: RelayWorkerEnv): Promise<Response> {
+  const fail = (status: number, error: string) =>
+    new Response(JSON.stringify({ error }), {
+      status,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
+
+  const proxySecret = await resolveSecretBinding(env.INTERNAL_SHARED_SECRET);
+  if (!proxySecret) return fail(503, "kintai-relay not configured");
+  const caller = request.headers.get("X-Alc-Proxy-Secret") ?? "";
+  if (!constantTimeEquals(caller, proxySecret)) return fail(401, "Unauthorized");
+
+  let body: { comp_id?: unknown; send?: unknown };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return fail(400, "body must be JSON");
+  }
+  const compId = typeof body.comp_id === "string" ? body.comp_id.trim() : "";
+  if (!compId) return fail(400, "comp_id は必須です");
+
+  const res = await env.RELAY.get(env.RELAY.idFromName(`scraper-comp-${compId}`)).fetch(
+    "https://relay.internal/cron/license-expiry",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ comp_id: compId, ...(body.send === true ? { send: "1" } : {}) }),
+    },
+  );
+  return new Response(res.body, {
+    status: res.status,
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
   });
 }

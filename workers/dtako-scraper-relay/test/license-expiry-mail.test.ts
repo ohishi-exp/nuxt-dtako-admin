@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   addOneMonth,
+  buildLicenseExpirySnapshot,
+  licenseDriversOf,
   buildLicenseExpiryEmail,
   isLicenseMailTick,
   selectLicenseExpiry,
@@ -120,5 +122,38 @@ describe('buildLicenseExpiryEmail', () => {
     const m = buildLicenseExpiryEmail('27324455', '2026-12-11', null)
     expect(m.subject).toBe('[dtako] 免許証の有効期限 2026/12/11 確認できず')
     expect(m.body).toContain('確認できませんでした')
+  })
+})
+
+describe('licenseDriversOf / buildLicenseExpirySnapshot', () => {
+  it('theearth の退職者と、一番星の退職日が今日以前の人を退職扱いにする (退職予定は在籍)', () => {
+    const drivers = licenseDriversOf(
+      [
+        { code: '1', name: 'a', license_expiry_date: '2026-12-01' },
+        { code: '2', name: 'b', license_expiry_date: '2026-12-01', retire_date: '2026-12-11' },
+        { code: '3', name: 'c', license_expiry_date: '2026-12-01', retire_date: '2026-12-12' },
+        { code: '4', name: 'd', license_expiry_date: null, retire_date: null },
+      ],
+      new Set(['1']),
+      '2026-12-11',
+    )
+    expect(drivers.map((d) => [d.code, d.retired])).toEqual([
+      ['1', true],
+      ['2', true],
+      ['3', false],
+      ['4', false],
+    ])
+  })
+
+  it('snapshot は時刻・基準日 (JST)・上限を持つ', () => {
+    const snap = buildLicenseExpirySnapshot([d('1', '2026-12-01')], new Date('2026-12-10T22:00:00Z'))
+    expect(snap).toEqual({
+      as_of: '2026-12-10T22:00:00.000Z',
+      today: '2026-12-11',
+      limit: '2027-01-11',
+      expired: [{ code: '1', name: '乗務員1', expiry: '2026-12-01', daysLeft: -10 }],
+      soon: [],
+      unregistered: 0,
+    })
   })
 })

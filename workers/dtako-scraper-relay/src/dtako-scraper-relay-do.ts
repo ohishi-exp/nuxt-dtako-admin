@@ -135,9 +135,10 @@ import {
 } from "./theearth-driver-master-client";
 import {
   buildLicenseExpiryEmail,
-  selectLicenseExpiry,
+  buildLicenseExpirySnapshot,
+  licenseDriversOf,
   todayJst,
-  type LicenseExpirySelection,
+  type LicenseExpirySnapshot,
 } from "./license-expiry-mail";
 import {
   attachRetireDates,
@@ -707,6 +708,8 @@ interface EtcScrapeOutcome {
 /** 直近 1 回の乗務員マスタ同期の結末を置く DO storage のキー。**1 件だけ**持つ
  * (履歴が欲しくなったら別の入れ物。ここは「最後にどうなったか」に答えるための 1 行)。 */
 const DRIVER_MASTER_LAST_RUN_KEY = "driver_master_last_run";
+/** 直近の乗務員マスタ同期で判定した免許証の有効期限の一覧 (`LicenseExpirySnapshot`)。画面と MCP が読む。 */
+const LICENSE_EXPIRY_LAST_KEY = "license_expiry_last";
 
 /**
  * 直近 1 回の乗務員マスタ同期の結末 (`GET /cron/driver-master/last` が返す形、
@@ -1483,6 +1486,10 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     // (X-Alc-Proxy-Secret) と cron dispatch (この worker 自身) が持つ。
     if (url.pathname === "/cron/driver-master" && request.method === "POST") {
       return this.handleCronDriverMaster(request);
+    }
+    // 免許証の有効期限の一覧 (既定は直近の同期の一覧を返すだけ)。`send: "1"` で同期 + 今すぐ 1 通。
+    if (url.pathname === "/cron/license-expiry" && request.method === "POST") {
+      return this.handleCronLicenseExpiry(request);
     }
 
     // 直近 1 回の乗務員マスタ同期の結末を読む (Refs ippoan/alc-app-s3#125)。
@@ -5793,6 +5800,24 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     if (url.pathname === "/restraint-api/vehicle-health/notify" && request.method === "POST") {
       return this.runVehicleHealth(record!.compId, true);
     }
+    // ---- 免許証の有効期限 (期限切れ・1 か月以内)。comp は viewer 認可の record.compId だけ ----
+    // 一覧は乗務員マスタ同期 (scraper-comp DO) が残すので、そちらへ転送する。GET は見るだけ (theearth に触らない)、
+    // notify は同期を 1 回走らせて毎朝 7 時と同じ 1 通を今すぐ送る。宛先は KV scrape_alert_email 固定。
+    if (
+      (url.pathname === "/restraint-api/license-expiry" && request.method === "GET")
+      || (url.pathname === "/restraint-api/license-expiry/notify" && request.method === "POST")
+    ) {
+      const stub = this.env.RELAY.get(this.env.RELAY.idFromName(`scraper-comp-${record!.compId}`));
+      const res = await stub.fetch("https://relay.internal/cron/license-expiry", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ comp_id: record!.compId, ...(request.method === "POST" ? { send: "1" } : {}) }),
+      });
+      return new Response(res.body, {
+        status: res.status,
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    }
     // ---- 監視対象車両の帰着予定 (D1)。comp は viewer 認可で決まった record.compId だけ ----
     // 毎朝 8:00 の一覧と同じ 1 通を今すぐ送る (宛先の確認・臨時の共有用)。宛先は RETURN_ETA_TARGET 固定で、
     // 画面から宛先は選べない。comp は viewer 認可の record.compId だけ。
@@ -7632,8 +7657,8 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
    * 免許証の有効期限メールを 1 通送る (該当者 0 名でも、一覧を読めなかった回でも送る)。
    * 宛先・送り口は取り込み失敗のメールと同じ。**throw しない** (同期の結果を変えない)。
    */
-  private async mailLicenseExpiry(compId: string, selection: LicenseExpirySelection | null): Promise<void> {
-    const mail = buildLicenseExpiryEmail(compId, todayJst(new Date()), selection);
+  private async mailLicenseExpiry(compId: string, snapshot: LicenseExpirySnapshot | null): Promise<void> {
+    const mail = buildLicenseExpiryEmail(compId, snapshot?.today ?? todayJst(new Date()), snapshot);
     await sendScrapeAlertEmail(scrapeAlertEmailDeps(this.env), mail.subject, mail.body, {
       license_expiry_mail: compId,
     });
@@ -7657,6 +7682,57 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
         }),
       );
     }
+  }
+
+  /** 免許証の有効期限の一覧を 1 件だけ残す。**書けなくても同期の結果は変えない** (`putDriverMasterLastRun` と同じ)。 */
+  private async putLicenseExpiryLast(snapshot: LicenseExpirySnapshot): Promise<void> {
+    try {
+      await this.ctx.storage.put(LICENSE_EXPIRY_LAST_KEY, snapshot);
+    } catch (err) {
+      console.warn(JSON.stringify({ license_expiry_last: "put_failed", error: describeUnknownError(err) }));
+    }
+  }
+
+  /**
+   * POST /cron/license-expiry — body `{comp_id, send?: "1"}`。免許証の有効期限の一覧を返す手動の口
+   * (relay の `/kintai-relay/license-expiry` = MCP と、画面の `/restraint-api/license-expiry*` が使う)。
+   *
+   * - 既定 (send なし) は**直近の同期が残した一覧を返すだけ** — theearth にはログインしない
+   * - `send: "1"` は乗務員マスタ同期を 1 回走らせて (cron と同じ `runDriverMasterSync`)、毎朝 7 時と同じ
+   *   1 通を今すぐ送る。theearth の一覧を読み直すので一覧も最新になる
+   */
+  private async handleCronLicenseExpiry(request: Request): Promise<Response> {
+    let body: { comp_id?: unknown; send?: unknown };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return dvrJsonError(400, "body must be JSON");
+    }
+    const compId = typeof body.comp_id === "string" ? body.comp_id.trim() : "";
+    if (!compId) return dvrJsonError(400, "comp_id は必須です");
+    if (body.send !== "1") {
+      const last = (await this.ctx.storage.get<LicenseExpirySnapshot>(LICENSE_EXPIRY_LAST_KEY)) ?? null;
+      return Response.json({ ok: true, comp_id: compId, mail_attempted: false, license_expiry: last });
+    }
+    const account = await this.resolveAccount(compId);
+    if (!account) {
+      return Response.json({ error: `comp_id=${compId} が DTAKO_ACCOUNTS に見つかりません` }, { status: 500 });
+    }
+    const res = await this.enqueueScrape(() => this.runDriverMasterSync(account, "manual", true));
+    const sync = (await res.json()) as { error?: string };
+    // 同期が落ちても「確認できず」の 1 通は送っている。一覧は前回のものを返す (無ければ null)
+    const last = (await this.ctx.storage.get<LicenseExpirySnapshot>(LICENSE_EXPIRY_LAST_KEY)) ?? null;
+    return Response.json(
+      {
+        ok: res.ok,
+        comp_id: compId,
+        // 送信は best-effort (届いたかは分からない) ので「送った」とは書かない
+        mail_attempted: true,
+        license_expiry: last,
+        ...(res.ok ? {} : { error: sync.error ?? `乗務員マスタ同期が HTTP ${res.status}` }),
+      },
+      { status: res.ok ? 200 : 502 },
+    );
   }
 
   /** 乗務員マスタ同期の本体 (`scrapeQueue` の直列化の中でだけ呼ばれる)。 */
@@ -7721,22 +7797,14 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
         }
       }
       itemCount = items.length;
+      // 免許証の有効期限は毎回判定して 1 件だけ残す (画面・MCP が読む)。メールは札のある回だけ。
+      // alc へ書く前に済ませる — 書き込みが落ちても theearth の一覧は読めているので、お知らせは出せる。
+      const now = new Date();
+      const retiredCodes = new Set(rows.filter(isRetiredDriver).map((r) => r.driverCd.trim()));
+      const licenseExpiry = buildLicenseExpirySnapshot(licenseDriversOf(items, retiredCodes, todayJst(now)), now);
+      await this.putLicenseExpiryLast(licenseExpiry);
       if (licenseMail) {
-        // alc へ書く前に送る — 書き込みが落ちても theearth の一覧は読めているので、お知らせは出せる。
-        const today = todayJst(new Date());
-        const retiredCodes = new Set(rows.filter(isRetiredDriver).map((r) => r.driverCd.trim()));
-        await this.mailLicenseExpiry(
-          account.comp_id,
-          selectLicenseExpiry(
-            items.map((i) => ({
-              code: i.code,
-              name: i.name,
-              expiry: i.license_expiry_date,
-              retired: retiredCodes.has(i.code) || (!!i.retire_date && i.retire_date <= today),
-            })),
-            today,
-          ),
-        );
+        await this.mailLicenseExpiry(account.comp_id, licenseExpiry);
         licenseMail = false;
       }
       const chunks = chunkUpsertItems(items);
@@ -7832,6 +7900,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
         unreadable: result.unreadable,
         theearth_logins: jobState.logins.length,
         theearth_kicked: jobState.logins.some((l) => l.kicked),
+        license_expiry: licenseExpiry,
       });
     } catch (err) {
       const message = describeUnknownError(err);

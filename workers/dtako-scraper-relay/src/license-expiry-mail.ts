@@ -63,6 +63,39 @@ function daysBetween(from: string, to: string): number {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS);
 }
 
+/** 同期 1 回ぶんの結果として DO に 1 件だけ残す形 (画面・MCP が読む)。`as_of` は同期した時刻 (ISO)。 */
+export interface LicenseExpirySnapshot extends LicenseExpirySelection {
+  as_of: string;
+  /** 振り分けの基準日 (JST の `YYYY-MM-DD`)。`daysLeft` はこの日から数えている。 */
+  today: string;
+  /** 「1 か月以内」の上限 (= `addOneMonth(today)`)。 */
+  limit: string;
+}
+
+/**
+ * 乗務員マスタ同期が alc へ送る items (一番星の退職日を付けた後) から、判定用の乗務員を作る。
+ * 退職者 = theearth の退職判定に当たった乗務員CD (`retiredCodes`) か、一番星の退職日が今日以前。
+ * (退職日が未来 = 退職予定はまだ在籍として扱う)
+ */
+export function licenseDriversOf(
+  items: ReadonlyArray<{ code: string; name: string; license_expiry_date: string | null; retire_date?: string | null }>,
+  retiredCodes: ReadonlySet<string>,
+  today: string,
+): LicenseDriver[] {
+  return items.map((i) => ({
+    code: i.code,
+    name: i.name,
+    expiry: i.license_expiry_date,
+    retired: retiredCodes.has(i.code) || (!!i.retire_date && i.retire_date <= today),
+  }));
+}
+
+/** 判定して snapshot にする。 */
+export function buildLicenseExpirySnapshot(drivers: LicenseDriver[], now: Date): LicenseExpirySnapshot {
+  const today = todayJst(now);
+  return { as_of: now.toISOString(), today, limit: addOneMonth(today), ...selectLicenseExpiry(drivers, today) };
+}
+
 /** 期限切れ / 1 か月以内 / 未登録 に振り分ける。並びは期限の早い順 (同日は乗務員CD 順)。 */
 export function selectLicenseExpiry(drivers: LicenseDriver[], today: string): LicenseExpirySelection {
   const limit = addOneMonth(today);
