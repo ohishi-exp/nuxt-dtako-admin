@@ -128,10 +128,17 @@ import {
   chunkUpsertItems,
   countRetired,
   fetchDriverMaster,
+  isRetiredDriver,
   mergeUpsertResults,
   parseDriverMasterUpsertResult,
   toUpsertItems,
 } from "./theearth-driver-master-client";
+import {
+  buildLicenseExpiryEmail,
+  selectLicenseExpiry,
+  todayJst,
+  type LicenseExpirySelection,
+} from "./license-expiry-mail";
 import {
   attachRetireDates,
   fetchIchibanEmployees,
@@ -7598,7 +7605,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
    * メールは `theearth-driver-master-client.ts` の時点で読んでいない。
    */
   private async handleCronDriverMaster(request: Request): Promise<Response> {
-    let body: { comp_id?: unknown; trigger?: unknown };
+    let body: { comp_id?: unknown; trigger?: unknown; license_mail?: unknown };
     try {
       body = (await request.json()) as typeof body;
     } catch {
@@ -7616,7 +7623,20 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       return Response.json({ error: `comp_id=${compId} が DTAKO_ACCOUNTS に見つかりません` }, { status: 500 });
     }
     // 同一 comp_id への theearth 並行アクセスはセッションロックで hang/500 する。
-    return this.enqueueScrape(() => this.runDriverMasterSync(account, trigger));
+    // 免許証の有効期限メール (1 日 1 回)。cron が JST 7 時の回にだけ札を付ける。
+    const licenseMail = body.license_mail === "1";
+    return this.enqueueScrape(() => this.runDriverMasterSync(account, trigger, licenseMail));
+  }
+
+  /**
+   * 免許証の有効期限メールを 1 通送る (該当者 0 名でも、一覧を読めなかった回でも送る)。
+   * 宛先・送り口は取り込み失敗のメールと同じ。**throw しない** (同期の結果を変えない)。
+   */
+  private async mailLicenseExpiry(compId: string, selection: LicenseExpirySelection | null): Promise<void> {
+    const mail = buildLicenseExpiryEmail(compId, todayJst(new Date()), selection);
+    await sendScrapeAlertEmail(scrapeAlertEmailDeps(this.env), mail.subject, mail.body, {
+      license_expiry_mail: compId,
+    });
   }
 
   /**
@@ -7643,6 +7663,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
   private async runDriverMasterSync(
     account: DtakoAccountRaw,
     trigger: "cron" | "manual" = "manual",
+    licenseMail = false,
   ): Promise<Response> {
     const startedAt = new Date().toISOString();
     const jobState = this.makeTheearthLoginJobState();
@@ -7700,6 +7721,24 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
         }
       }
       itemCount = items.length;
+      if (licenseMail) {
+        // alc へ書く前に送る — 書き込みが落ちても theearth の一覧は読めているので、お知らせは出せる。
+        const today = todayJst(new Date());
+        const retiredCodes = new Set(rows.filter(isRetiredDriver).map((r) => r.driverCd.trim()));
+        await this.mailLicenseExpiry(
+          account.comp_id,
+          selectLicenseExpiry(
+            items.map((i) => ({
+              code: i.code,
+              name: i.name,
+              expiry: i.license_expiry_date,
+              retired: retiredCodes.has(i.code) || (!!i.retire_date && i.retire_date <= today),
+            })),
+            today,
+          ),
+        );
+        licenseMail = false;
+      }
       const chunks = chunkUpsertItems(items);
       chunkCount = chunks.length;
       // 送るものが無いまま PUT すると上流が 400 (`items が不正です`) を返し、
@@ -7796,6 +7835,8 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       });
     } catch (err) {
       const message = describeUnknownError(err);
+      // 一覧を読む前に落ちた回も「確認できず」を送る (来ないメールを「該当者なし」と読ませない)。
+      if (licenseMail) await this.mailLicenseExpiry(account.comp_id, null);
       console.error(
         JSON.stringify({
           ...base,

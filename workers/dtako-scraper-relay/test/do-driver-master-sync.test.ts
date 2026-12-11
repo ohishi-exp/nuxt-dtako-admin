@@ -108,13 +108,28 @@ function stubTheearth(
 function makeDO(
   upstream: { status: number; body: string } | Array<{ status: number; body: string }>,
   ichiban?: { fetch(request: Request): Promise<Response> },
+  mail?: Array<{ from: string; to: string; raw: string }>,
 ) {
   const calls: AlcTenantDataInput[] = []
   const queue = Array.isArray(upstream) ? [...upstream] : null
   const env = {
     ...(ichiban ? { ICHIBAN_DB: ichiban } : {}),
+    ...(mail
+      ? {
+          ALERT_EMAIL: {
+            send: async (m: { from: string; to: string; raw: string }) => {
+              mail.push(m)
+            },
+          },
+        }
+      : {}),
     DTAKO_CONFIG_KV: {
-      get: async (key: string) => (key === 'dtako_accounts' ? JSON.stringify(ACCOUNTS) : null),
+      get: async (key: string) =>
+        key === 'dtako_accounts'
+          ? JSON.stringify(ACCOUNTS)
+          : key === 'scrape_alert_email' && mail
+            ? JSON.stringify({ from: 'relay@example.com', to: 'ops@example.com' })
+            : null,
     },
     AUTH_WORKER_RPC: {
       forwardAlcTenantData: async (input: AlcTenantDataInput) => {
@@ -142,6 +157,7 @@ function makeDO(
       runDriverMasterSync(
         account: { comp_id: string; tenant_id: string; user_name: string; user_pass: string },
         trigger?: 'cron' | 'manual',
+        licenseMail?: boolean,
       ): Promise<Response>
     }
   ).runDriverMasterSync.bind(relay)
@@ -152,6 +168,86 @@ const ACCOUNT = ACCOUNTS[0]!
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+describe('DtakoScraperRelayDO#runDriverMasterSync — 免許証の有効期限メール', () => {
+  const ROWS = [
+    { cd: '1001', name: '期限 切れ', issued: '2021/04/01', expires: '2026/12/01' },
+    { cd: '1002', name: '期限 間近', issued: '2021/04/01', expires: '2027/01/10' },
+    { cd: '1003', name: '期限 先', issued: '2021/04/01', expires: '2027/06/01' },
+    { cd: '1004', name: '退職 済み', issued: '2021/04/01', expires: '2026/11/01', retired: '2026/10/31' },
+  ]
+
+  it('★ license_mail の回は期限切れ・1 か月以内の在籍者だけを 1 通送る (退職者・1 か月より先は載せない)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-10T22:00:00Z')) // 2026-12-11 07:00 JST
+    stubTheearth(ROWS)
+    const mail: Array<{ from: string; to: string; raw: string }> = []
+    const { calls, run } = makeDO({ status: 200, body: '{"created":0,"updated":4,"skipped":[]}' }, undefined, mail)
+
+    const res = await run(ACCOUNT, 'cron', true)
+
+    expect(res.status).toBe(200)
+    expect(calls).toHaveLength(1) // 同期そのものは今までどおり
+    expect(mail).toHaveLength(1)
+    const text = mail[0]!.raw // 本文は 8bit の生 UTF-8 なので raw にそのまま載る
+    expect(text).toContain('1001 期限 切れ  2026/12/01 (10 日超過)')
+    expect(text).toContain('1002 期限 間近  2027/01/10 (あと 30 日)')
+    expect(text).not.toContain('1003')
+    expect(text).not.toContain('1004')
+  })
+
+  it('★ 該当者 0 名でも送る (なくても送信)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-10T22:00:00Z'))
+    stubTheearth([ROWS[2]!])
+    const mail: Array<{ from: string; to: string; raw: string }> = []
+    const { run } = makeDO({ status: 200, body: '{"created":0,"updated":1,"skipped":[]}' }, undefined, mail)
+
+    await run(ACCOUNT, 'cron', true)
+
+    expect(mail).toHaveLength(1)
+    expect(mail[0]!.raw).toContain('期限切れ・期限まで 1 か月以内の乗務員はいません。')
+  })
+
+  it('★ 一覧を読めずに落ちた回も「確認できず」を 1 通送る', async () => {
+    stubTheearth([])
+    const mail: Array<{ from: string; to: string; raw: string }> = []
+    const { run } = makeDO({ status: 200, body: '{}' }, undefined, mail)
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const res = await run(ACCOUNT, 'cron', true)
+    spy.mockRestore()
+
+    expect(res.status).toBe(502)
+    expect(mail).toHaveLength(1)
+    expect(mail[0]!.raw).toContain('確認できませんでした')
+  })
+
+  it('★ alc への書き込みが落ちても、お知らせは 1 通だけ (二重に送らない)', async () => {
+    stubTheearth(ROWS)
+    const mail: Array<{ from: string; to: string; raw: string }> = []
+    const { run } = makeDO({ status: 500, body: 'boom' }, undefined, mail)
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const res = await run(ACCOUNT, 'cron', true)
+    spy.mockRestore()
+
+    expect(res.status).toBe(502)
+    expect(mail).toHaveLength(1)
+    expect(mail[0]!.raw).not.toContain('確認できませんでした')
+  })
+
+  it('license_mail の無い回は送らない', async () => {
+    stubTheearth(ROWS)
+    const mail: Array<{ from: string; to: string; raw: string }> = []
+    const { run } = makeDO({ status: 200, body: '{"created":0,"updated":4,"skipped":[]}' }, undefined, mail)
+
+    await run(ACCOUNT, 'cron')
+
+    expect(mail).toHaveLength(0)
+  })
 })
 
 describe('DtakoScraperRelayDO#runDriverMasterSync', () => {

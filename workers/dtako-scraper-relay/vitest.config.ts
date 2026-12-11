@@ -37,6 +37,7 @@ export default defineConfig({
         'src/theearth-venus-client.ts',
         'src/etc-meisai-client.ts',
         'src/etc-card-register.ts',
+        'src/license-expiry-mail.ts',
         'src/etc-card-register-run.ts',
         'src/zip-entry.ts',
         'src/cron.ts',

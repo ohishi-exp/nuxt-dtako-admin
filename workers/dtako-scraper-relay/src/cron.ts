@@ -25,6 +25,8 @@ import { parseNetprintTargets, type NetprintTarget } from "./netprint-cron";
 import { judgeFoldScope } from "./kintai-relay";
 // etc-card-register.ts も import を持たない pure (ETC カード追加登録の tick 判定、Refs #1287)。
 import { isCardRegisterTick } from "./etc-card-register";
+// license-expiry-mail.ts も import を持たない pure (免許証の有効期限メールを送る回の判定)。
+import { isLicenseMailTick } from "./license-expiry-mail";
 
 /** dtako 日次スクレイプの cron 式 (UTC)。VPS cron `0 1 * * *` JST と同時刻。 */
 export const DTAKO_CRON = "0 16 * * *";
@@ -39,7 +41,8 @@ export const RESTRAINT_SYNC_CRON = "0 19 * * *";
 /** theearth 乗務員マスタ (F-MMS0320) → alc employees の定時同期 cron 式 (UTC)。
  * JST 7/12/15/17/19 時 — 免許証の交付日+期限が alc に無いとタブレット
  * (CoreS3 / alc-app) が乗務員を引けないため、当日の登録変更を営業時間内に
- * 何度か拾い直す (Refs ippoan/alc-app-s3#125)。DTAKO_ACCOUNTS 設定時のみ実走。 */
+ * 何度か拾い直す (Refs ippoan/alc-app-s3#125)。DTAKO_ACCOUNTS 設定時のみ実走。
+ * JST 7 時の回だけ免許証の有効期限メールも送る (`license-expiry-mail.ts`)。 */
 export const DRIVER_MASTER_SYNC_CRON = "0 22,3,6,8,10 * * *";
 /** 運転日報 netprint 登録 + LINE WORKS 通知の cron 式 (UTC)。JST 6:30 —
  * dtako 日次 (JST 1:00) で前日分が theearth に揃った後、営業所の始業前
@@ -752,6 +755,8 @@ export async function runScheduledCron(
             // ★ 無人実行の札。DO が結末に付けて残すので、**後から「cron が走ったか」
             // を答えられる** (Cloudflare の cron 実行履歴は外から読めない)。
             trigger: "cron",
+            // 免許証の有効期限メールは 1 日 1 回 (JST 7 時の回) だけ。他の回は札を付けない。
+            ...(isLicenseMailTick(now) ? { license_mail: "1" } : {}),
           });
           return {
             kind: "driver-master",
