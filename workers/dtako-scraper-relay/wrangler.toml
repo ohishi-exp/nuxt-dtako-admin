@@ -173,7 +173,7 @@ service = "nuxt-dtako-admin-scraper-relay-tail"
 #                          **device credential は要らない** — AUTH_WORKER_RPC binding が
 #                          無ければ fail-closed で 503。上の「staging には足さない」は
 #                          車輌動態にもそのまま当てはまる (= staging では 1 度も走らない)。
-# - "0 23 * * *"         = 08:00 JST。監視対象車両の帰着予定の一覧を LINE WORKS へ 1 通
+# - "0 22 * * *"         = 07:00 JST。監視対象車両の帰着予定の一覧を LINE WORKS へ 1 通
 #                          (RETURN_ETA_TARGET = {"recipient_id":"<uuid>"} を dashboard の plain
 #                          変数に。**値はここに書かない**。未設定は送らずにログ)。対象は
 #                          VEHICLE_STATE_TARGETS の会社。ETA の再計算は 10 分 tick が済ませている。
@@ -198,7 +198,7 @@ crons = [
   "0 22,3,6,8,10 * * *",
   "*/10 * * * *",
   "0 20 * * *",
-  "0 23 * * *",
+  "0 22 * * *",
   "0 22 * * SUN",
 ]
 
@@ -378,7 +378,7 @@ service = "nuxt-dtako-admin-scraper-relay-tail-staging"
 # ★ 本番 [triggers] の 9 本のうち 6 本を**意図的に外している** — 日次 (下記) と
 # "0 22,3,6,8,10 * * *" (乗務員マスタ同期、Refs ippoan/alc-app-s3#125) と
 # "*/10 * * * *" (DVR 取り込み、Refs #1094) と "0 20 * * *" (一番星突合の CSV 書き出し) と
-# "0 23 * * *" (帰着予定の日次通知) と "0 22 * * SUN" (週 1 の車両点検メール)。
+# "0 22 * * *" (帰着予定の日次通知) と "0 22 * * SUN" (週 1 の車両点検メール)。
 # 理由の本体は top-level [triggers] の各 cron の項に書いてある (「staging には足さない」と明記)。
 #
 # ★ **dtako 日次 "0 16 * * *" は staging から外した** (Refs ippoan/rust-alc-api#725)。

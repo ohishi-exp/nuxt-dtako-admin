@@ -83,14 +83,14 @@ export const VEHICLE_STATE_CRON = DVR_CRON;
  */
 export const ICHIBAN_MAKECSV_CRON = "0 20 * * *";
 /**
- * 監視対象車両の帰着予定の一覧を LINE WORKS へ送る cron 式 (UTC)。**JST 8:00**
+ * 監視対象車両の帰着予定の一覧を LINE WORKS へ送る cron 式 (UTC)。**JST 7:00** (オーナー指示 2026-12-12「通知を7時に」。もとは 8:00)
  * (ユーザー決定 2026-12-04)。ETA の再計算そのものは 10 分 tick (`VEHICLE_STATE_CRON`) が
  * 済ませているので、ここは D1 を読んで 1 通送るだけで theearth には触らない。
  * 対象は `VEHICLE_STATE_TARGETS` の会社 (tick が ETA を書くのと同じ集合)。
  * 宛先 `RETURN_ETA_TARGET` 未設定は DO 側で fail-closed (送らずにログ)。
  * ★ staging には足さない (本番と同じ宛先へ送ってしまうため)。
  */
-export const RETURN_ETA_DAILY_CRON = "0 23 * * *";
+export const RETURN_ETA_DAILY_CRON = "0 22 * * *";
 /**
  * 週 1 の車両点検メール (デジタコの通信が 2 か月以上途絶え、かつ車検が切れている車両の一覧、
  * `vehicle-health-report.ts`) の cron 式 (UTC)。**毎週月曜 7:00 JST** (ユーザー決定) = 日曜 22:00 UTC。
