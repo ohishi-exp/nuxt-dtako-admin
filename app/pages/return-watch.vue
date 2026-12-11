@@ -5,7 +5,7 @@
 import { currentAccessToken, getViewerComps } from '~/utils/api'
 import { b64urlUtf8 } from '~/composables/useTheearthSession'
 import { dtakoCompDisplay, pickViewerComp, viewerCompOptions } from '~/utils/dtako-comps'
-import { filterVehicles, groupWatchesByDepot, guessDepotKey, osmEmbedUrl, tripBadge, vehicleLatLng, type ReturnWatchEntry, type ReturnWatchTrips, type ReturnWatchVehicle, type ReturnWatchView } from '~/utils/return-watch'
+import { defaultKeep, filterVehicles, groupWatchesByDepot, guessDepotKey, osmEmbedUrl, tripBadge, vehicleLatLng, type ReturnWatchEntry, type ReturnWatchTrips, type ReturnWatchVehicle, type ReturnWatchView } from '~/utils/return-watch'
 import { describeCaughtError } from '@ohishi-exp/dtako-kit'
 
 const VIEWER_COMP_STORAGE_KEY = 'return-watch-viewer-comp'
@@ -19,6 +19,8 @@ const loading = ref(false)
 const pageError = ref('')
 const query = ref('')
 const depotFor = ref<Record<string, string>>({})
+// 登録時の「ずっと監視」。触っていない車両は帰着先から初期値を決める (北九州・大阪は入り)
+const keepFor = ref<Record<string, boolean>>({})
 const busy = ref<string | null>(null)
 
 function authHeaders(): Record<string, string> {
@@ -56,6 +58,10 @@ function depotOf(v: ReturnWatchVehicle): string {
   return depotFor.value[v.vehicleCd] ?? guessDepotKey(v.vehicleName)
 }
 
+function keepOf(v: ReturnWatchVehicle): boolean {
+  return keepFor.value[v.vehicleCd] ?? defaultKeep(depotOf(v))
+}
+
 async function register(v: ReturnWatchVehicle) {
   const depotKey = depotOf(v)
   if (!depotKey) {
@@ -67,7 +73,7 @@ async function register(v: ReturnWatchVehicle) {
     await $fetch('/restraint-api/return-watch', {
       method: 'POST',
       headers: authHeaders(),
-      body: { vehicle_cd: v.vehicleCd, depot_key: depotKey },
+      body: { vehicle_cd: v.vehicleCd, depot_key: depotKey, keep: keepOf(v) },
     })
     await load()
   }
@@ -125,6 +131,25 @@ async function toggleHourly(w: ReturnWatchEntry) {
   }
   catch (e) {
     pageError.value = describeCaughtError(e, `もう一度「${on ? '1 時間ごと' : '1 時間ごとを止める'}」を押してください`)
+  }
+  finally {
+    busy.value = null
+  }
+}
+
+/** ずっと監視にする / 帰着で終わる監視に戻す。 */
+async function toggleKeep(w: ReturnWatchEntry) {
+  const on = !w.keep
+  busy.value = `k${w.id}`
+  try {
+    await $fetch(`/restraint-api/return-watch?id=${w.id}&keep=${on ? 'on' : 'off'}`, { method: 'PUT', headers: authHeaders() })
+    const who = w.vehicle_name ?? w.vehicle_cd
+    notifyResult.value = on ? `${who} をずっと監視にしました (帰着しても解除するまで続けます)` : `${who} は次の帰着で監視を終えます`
+    pageError.value = ''
+    await load()
+  }
+  catch (e) {
+    pageError.value = describeCaughtError(e, `もう一度「${on ? 'ずっと監視' : 'ずっと監視をやめる'}」を押してください`)
   }
   finally {
     busy.value = null
@@ -223,6 +248,7 @@ onMounted(async () => {
       推定は 10 分おきに更新され、毎朝 8:00 に一覧、営業所に戻って運行終了したときに 1 通、LINE WORKS へ送ります。
       車両ごとの「今日だけ 1 時間ごと」を入れると、その 1 台の帰着予定を次の 10 分更新で 1 通、その後はその日のあいだ毎時 0〜10 分ごろに送ります。
       一番星の「帰庫」の行は配車の予定日として並べて表示します。
+      「ずっと監視」の車両は帰着しても監視を終えず、営業所を離れたら次の運行の帰着予定を出します (解除するまで続きます。北九州・大阪は登録時の初期値が入り)。
     </p>
 
     <UAlert v-if="pageError" color="error" variant="subtle" :description="pageError" />
@@ -269,6 +295,16 @@ onMounted(async () => {
               >
                 {{ w.hourly_today ? '1 時間ごとを止める' : '今日だけ 1 時間ごと' }}
               </UButton>
+              <UButton
+                size="xs"
+                :variant="w.keep ? 'solid' : 'outline'"
+                icon="i-lucide-repeat"
+                :loading="busy === `k${w.id}`"
+                :disabled="busy !== null"
+                @click="toggleKeep(w)"
+              >
+                {{ w.keep ? 'ずっと監視中' : 'ずっと監視' }}
+              </UButton>
               <UButton size="xs" color="neutral" variant="outline" :loading="busy === `w${w.id}`" @click="cancel(w.id)">
                 解除
               </UButton>
@@ -308,6 +344,7 @@ onMounted(async () => {
             <th>車両</th>
             <th>状態</th>
             <th>帰着先</th>
+            <th>ずっと</th>
             <th />
           </tr>
         </thead>
@@ -325,6 +362,13 @@ onMounted(async () => {
                 placeholder="選ぶ"
                 class="w-40"
                 @update:model-value="(k: string) => (depotFor[v.vehicleCd] = k)"
+              />
+            </td>
+            <td>
+              <UCheckbox
+                :model-value="keepOf(v)"
+                aria-label="ずっと監視"
+                @update:model-value="(k: boolean | 'indeterminate') => (keepFor[v.vehicleCd] = k === true)"
               />
             </td>
             <td>

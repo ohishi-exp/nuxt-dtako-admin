@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { filterVehicles, groupWatchesByDepot, guessDepotKey, osmEmbedUrl, tripBadge, vehicleLatLng, type ReturnWatchTrip, type ReturnWatchEntry, type ReturnWatchVehicle } from '~/utils/return-watch'
+import { defaultKeep, filterVehicles, groupWatchesByDepot, guessDepotKey, osmEmbedUrl, tripBadge, vehicleLatLng, type ReturnWatchTrip, type ReturnWatchEntry, type ReturnWatchVehicle } from '~/utils/return-watch'
 
 // 車両・乗務員は架空。
 const v = (over: Partial<ReturnWatchVehicle>): ReturnWatchVehicle => ({
@@ -11,6 +11,15 @@ const v = (over: Partial<ReturnWatchVehicle>): ReturnWatchVehicle => ({
   dataDatetime: null,
   address: null,
   ...over,
+})
+
+describe('defaultKeep', () => {
+  it('北九州・大阪はずっと監視が初期値、他は外す', () => {
+    expect(defaultKeep('kitakyushu')).toBe(true)
+    expect(defaultKeep('osaka')).toBe(true)
+    expect(defaultKeep('saga')).toBe(false)
+    expect(defaultKeep('')).toBe(false)
+  })
 })
 
 describe('guessDepotKey', () => {

@@ -16,6 +16,9 @@
  *    (土日祝を営業所で過ごす等) として 1 通だけ送り、監視を続ける。営業所を離れたらまた
  *    帰着を待つ (2026-12-05、積んだまま大阪に寄った 2 台を帰着として終わらせていた)。
  * 4. 毎朝 8:00 (JST) に active の一覧を 1 通送る。日付が変わった ETA は「変更」と書く。
+ * 5. 「ずっと監視」(`keep_watching`) の監視は、帰着しても終わらせず帰着の 1 通を送ってから
+ *    「次の出発待ち」(departed_at / stopover_at / 推定を空) に戻す。営業所を離れたらまた 2. から。
+ *    北九州・大阪で毎運行登録し直していたため (2026-12-11)。乗務員は出発のたびに付け直す。
  *
  * 宛先は plain 変数 `RETURN_ETA_TARGET` (個人宛て `{"recipient_id":"…"}` を想定。値は
  * commit しない)。未設定は fail-closed で、送らなかったことをログに出す。
@@ -226,11 +229,13 @@ export interface ReturnWatchRow {
   hourly_until: string | null;
   /** 1 時間ごとの 1 通を最後に送った時刻。 */
   hourly_sent_at: string | null;
+  /** 1 = ずっと監視 (帰着しても終わらせず、次の出発待ちに戻す)。 */
+  keep_watching: number;
 }
 
 const WATCH_COLUMNS =
   "id, comp_id, vehicle_cd, vehicle_name, driver_code, driver_name, depot_key, status, created_at, " +
-  "ended_at, eta_json, eta_date, prev_eta_date, eta_updated_at, departed_at, stopover_at, hourly_until, hourly_sent_at";
+  "ended_at, eta_json, eta_date, prev_eta_date, eta_updated_at, departed_at, stopover_at, hourly_until, hourly_sent_at, keep_watching";
 
 export async function listActiveWatches(db: ReturnWatchDb, compId: string): Promise<ReturnWatchRow[]> {
   const res = await db
@@ -334,6 +339,30 @@ async function markDeparted(db: ReturnWatchDb, id: number, now: Date): Promise<v
     .run();
 }
 
+/** ずっと監視の出発: 乗務員を今の車輌動態の値に付け直す (前の運行の乗務員のままだと一番星の枝番がずれる)。 */
+async function replaceDriver(db: ReturnWatchDb, id: number, code: string, name: string | null): Promise<void> {
+  await db
+    .prepare("UPDATE return_watches SET driver_code = ?, driver_name = ? WHERE id = ?")
+    .bind(code, name, id)
+    .run();
+}
+
+/** ずっと監視の帰着: active のまま次の出発待ちに戻す (推定・寄り道・前の日付・1 時間ごとも空に)。 */
+async function rearmWatch(db: ReturnWatchDb, id: number): Promise<void> {
+  await db
+    .prepare(
+      "UPDATE return_watches SET departed_at = NULL, stopover_at = NULL, eta_json = NULL, eta_date = NULL, " +
+        "prev_eta_date = NULL, eta_updated_at = NULL, hourly_until = NULL WHERE id = ? AND status = 'active'",
+    )
+    .bind(id)
+    .run();
+}
+
+/** ずっと監視で、営業所を離れるのを待っている (帰着の後・登録直後)。 */
+export function isWaitingDeparture(row: Pick<ReturnWatchRow, "keep_watching" | "departed_at">): boolean {
+  return row.keep_watching === 1 && row.departed_at === null;
+}
+
 async function setStopover(db: ReturnWatchDb, id: number, at: Date | null): Promise<void> {
   await db
     .prepare("UPDATE return_watches SET stopover_at = ? WHERE id = ?")
@@ -366,7 +395,8 @@ function whoOf(row: ReturnWatchRow): string {
 }
 
 export function buildArrivedMessage(row: ReturnWatchRow, depot: ReturnDepot, v: VehicleSnapshot, now: Date): string {
-  return `【帰着】${whoOf(row)} が${depot.name}に戻りました (${v.allState}, ${jstMinute(now.toISOString())} 確認)`;
+  const keep = row.keep_watching === 1 ? "。ずっと監視なので次の出発を待ちます" : "";
+  return `【帰着】${whoOf(row)} が${depot.name}に戻りました (${v.allState}, ${jstMinute(now.toISOString())} 確認)${keep}`;
 }
 
 /** 積んだまま寄った通知。土日祝をはさむならそう書く。 */
@@ -415,6 +445,7 @@ function parseEta(row: ReturnWatchRow): ReturnEta | null {
 function describeWatchParts(row: ReturnWatchRow, withDepot: boolean): { head: string; items: string[] } {
   const depot = findReturnDepot(row.depot_key);
   const head = withDepot ? `${depot?.name ?? row.depot_key} ← ${whoOf(row)}` : whoOf(row);
+  if (isWaitingDeparture(row)) return { head, items: ["営業所で次の出発待ち (ずっと監視)"] };
   const eta = parseEta(row);
   if (eta === null || eta.eta === null) return { head, items: ["推定できません (位置も卸地も不明)"] };
   const basis =
@@ -514,6 +545,7 @@ export function isHourlyDue(row: Pick<ReturnWatchRow, "hourly_until" | "hourly_s
 export function nearestOutlook(row: ReturnWatchRow): { time: string; text: string } {
   const depotName = findReturnDepot(row.depot_key)?.name ?? row.depot_key;
   if (row.stopover_at !== null) return { time: `${jstMinute(row.stopover_at)}〜`, text: `${depotName}に寄っています` };
+  if (isWaitingDeparture(row)) return { time: "出発待ち", text: `${depotName}で次の出発を待っています` };
   const eta = parseEta(row);
   if (eta === null || eta.eta === null) return { time: "時刻不明", text: "帰着は推定できません (位置も卸地も不明)" };
   if (eta.stopover && Date.parse(eta.stopover.depotEta) < Date.parse(eta.eta)) {
@@ -651,7 +683,13 @@ async function refreshOne(
   if (vehicle === null) {
     result.missing += 1;
   } else if (row.departed_at === null) {
-    if (isAwayFromDepot(vehicle, depot)) await markDeparted(deps.db, row.id, now);
+    if (isAwayFromDepot(vehicle, depot)) {
+      await markDeparted(deps.db, row.id, now);
+      if (row.keep_watching === 1 && vehicle.driverCode && vehicle.driverCode !== row.driver_code) {
+        await replaceDriver(deps.db, row.id, vehicle.driverCode, vehicle.driverName);
+      }
+      row = { ...row, departed_at: now.toISOString() };
+    }
   } else if (hasArrived(vehicle, depot)) {
     const cargo = findCargoOnBoard(trips, now);
     if (cargo !== null) {
@@ -667,7 +705,9 @@ async function refreshOne(
       }
     } else if (!tripsFailed) {
       // 一番星が引けなかった回は荷が分からないので終わらせない (次の tick で決める)。
-      await endWatch(deps.db, row.id, "ended", now);
+      // ずっと監視は終わらせず、次の出発待ちに戻す。
+      if (row.keep_watching === 1) await rearmWatch(deps.db, row.id);
+      else await endWatch(deps.db, row.id, "ended", now);
       result.arrived += 1;
       try {
         await deps.notify(buildArrivedMessage(row, depot, vehicle, now));
@@ -680,6 +720,9 @@ async function refreshOne(
     await setStopover(deps.db, row.id, null);
     stoppedAtDepot = false;
   }
+
+  // ずっと監視で営業所にいる間 (帰着の後) は推定しない。前の運行の卸から古い帰着予定が出るため。
+  if (isWaitingDeparture(row)) return;
 
   const areaPoints = await resolveAreaPoints(deps, trips, now);
   const eta = estimateReturnEta({
@@ -803,7 +846,8 @@ export interface RouteResult {
 const ENDED_VISIBLE_DAYS = 3;
 
 /**
- * `GET` 一覧 / `POST` 登録 / `PUT ?id=&hourly=on|off` その 1 台を今日だけ 1 時間ごと / `DELETE ?id=` 解除。`compId` は viewer 認可で決まった値
+ * `GET` 一覧 / `POST` 登録 (`keep: true` でずっと監視) / `PUT ?id=&hourly=on|off` その 1 台を今日だけ 1 時間ごと /
+ * `PUT ?id=&keep=on|off` ずっと監視 / `DELETE ?id=` 解除。`compId` は viewer 認可で決まった値
  * (`record.compId`) だけを渡すこと — 画面から来た comp は使わない。
  */
 export async function handleReturnWatchRoute(
@@ -832,6 +876,8 @@ export async function handleReturnWatchRoute(
           line_body: describeWatchLine(w, false),
           // 今日だけ 1 時間ごとが入っているか (日付が変われば false に戻る)
           hourly_today: w.hourly_until === jstDate(now),
+          // ずっと監視 (帰着しても終わらせない) か
+          keep: w.keep_watching === 1,
         })),
         vehicles: snapshot.vehicles,
         vehicles_updated_at: snapshot.updatedAt,
@@ -839,7 +885,7 @@ export async function handleReturnWatchRoute(
     };
   }
   if (method === "POST") {
-    let body: { vehicle_cd?: unknown; depot_key?: unknown };
+    let body: { vehicle_cd?: unknown; depot_key?: unknown; keep?: unknown };
     try {
       body = ((await readBody()) ?? {}) as typeof body;
     } catch {
@@ -858,10 +904,19 @@ export async function handleReturnWatchRoute(
     }
     await db
       .prepare(
-        "INSERT INTO return_watches (comp_id, vehicle_cd, vehicle_name, driver_code, driver_name, depot_key, status, created_at) " +
-          "VALUES (?, ?, ?, ?, ?, ?, 'active', ?)",
+        "INSERT INTO return_watches (comp_id, vehicle_cd, vehicle_name, driver_code, driver_name, depot_key, status, created_at, keep_watching) " +
+          "VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)",
       )
-      .bind(compId, vehicleCd, vehicle.vehicleName, vehicle.driverCode, vehicle.driverName, depotKey, now.toISOString())
+      .bind(
+        compId,
+        vehicleCd,
+        vehicle.vehicleName,
+        vehicle.driverCode,
+        vehicle.driverName,
+        depotKey,
+        now.toISOString(),
+        body.keep === true ? 1 : 0,
+      )
       .run();
     return { status: 201, body: { ok: true } };
   }
@@ -878,6 +933,20 @@ export async function handleReturnWatchRoute(
       .bind(flag === "on" ? jstDate(now) : null, id)
       .run();
     return { status: 200, body: { ok: true, hourly_today: flag === "on" } };
+  }
+  if (method === "PUT" && url.searchParams.get("keep") !== null) {
+    // `PUT ?id=&keep=on|off` ずっと監視にする / 帰着で終わる監視に戻す
+    const flag = url.searchParams.get("keep");
+    if (flag !== "on" && flag !== "off") return { status: 400, body: { error: "keep は on か off です" } };
+    const id = Number(url.searchParams.get("id"));
+    if (!Number.isSafeInteger(id) || id <= 0) return { status: 400, body: { error: "id (正の整数) が必要です" } };
+    const active = await listActiveWatches(db, compId);
+    if (!active.some((w) => w.id === id)) return { status: 404, body: { error: "監視中の行が見つかりません" } };
+    await db
+      .prepare("UPDATE return_watches SET keep_watching = ? WHERE id = ?")
+      .bind(flag === "on" ? 1 : 0, id)
+      .run();
+    return { status: 200, body: { ok: true, keep: flag === "on" } };
   }
   if (method === "DELETE") {
     const id = Number(url.searchParams.get("id"));
