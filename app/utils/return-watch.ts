@@ -37,6 +37,8 @@ export interface ReturnWatchEntry {
   eta?: { eta: string | null } | null
   /** 今日だけ 1 時間ごとに、この 1 台を送っているか (日付が変われば false に戻る) */
   hourly_today?: boolean
+  /** ずっと監視 (帰着しても終わらせず、次の出発を待つ) */
+  keep?: boolean
 }
 
 export interface ReturnWatchView {
@@ -64,6 +66,16 @@ const PLATE_DEPOT: Array<[RegExp, string]> = [
 export function guessDepotKey(vehicleName: string | null): string {
   const name = (vehicleName ?? '').trim()
   return PLATE_DEPOT.find(([re]) => re.test(name))?.[1] ?? ''
+}
+
+/**
+ * 登録時に「ずっと監視」を初期値で入れる帰着先 (画面で外せる)。
+ * 北九州・大阪は同じ車両が短い運行で何度も戻るので、毎運行登録し直していた (2026-12-11)。
+ */
+const KEEP_DEFAULT_DEPOTS: ReadonlySet<string> = new Set(['kitakyushu', 'osaka'])
+
+export function defaultKeep(depotKey: string): boolean {
+  return KEEP_DEFAULT_DEPOTS.has(depotKey)
 }
 
 /** 乗務員の付いた車両を、検索語 (乗務員CD・氏名・ナンバー) で絞る。監視中の車両は除く。 */

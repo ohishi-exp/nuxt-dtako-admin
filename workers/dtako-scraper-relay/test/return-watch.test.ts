@@ -60,7 +60,7 @@ function snap(over: Partial<VehicleSnapshot>): VehicleSnapshot {
 
 let db: SqliteD1;
 beforeEach(async () => {
-  db = await openSqliteD1(["0023_create_return_watch.sql", "0024_return_watch_departed_at.sql", "0025_return_watch_stopover_at.sql", "0026_return_hourly_notify.sql", "0027_return_watch_hourly_per_vehicle.sql"]);
+  db = await openSqliteD1(["0023_create_return_watch.sql", "0024_return_watch_departed_at.sql", "0025_return_watch_stopover_at.sql", "0026_return_hourly_notify.sql", "0027_return_watch_hourly_per_vehicle.sql", "0029_return_watch_keep.sql"]);
 });
 
 function seedWatch(over: Partial<ReturnWatchRow> = {}): number {
@@ -82,11 +82,12 @@ function seedWatch(over: Partial<ReturnWatchRow> = {}): number {
     stopover_at: null,
     hourly_until: null,
     hourly_sent_at: null,
+    keep_watching: 0,
     ...over,
   };
   db.exec(
-    "INSERT INTO return_watches (comp_id, vehicle_cd, vehicle_name, driver_code, driver_name, depot_key, status, created_at, ended_at, eta_json, eta_date, prev_eta_date, departed_at, stopover_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    r.comp_id, r.vehicle_cd, r.vehicle_name, r.driver_code, r.driver_name, r.depot_key, r.status, r.created_at, r.ended_at, r.eta_json, r.eta_date, r.prev_eta_date, r.departed_at, r.stopover_at,
+    "INSERT INTO return_watches (comp_id, vehicle_cd, vehicle_name, driver_code, driver_name, depot_key, status, created_at, ended_at, eta_json, eta_date, prev_eta_date, departed_at, stopover_at, hourly_until, keep_watching) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    r.comp_id, r.vehicle_cd, r.vehicle_name, r.driver_code, r.driver_name, r.depot_key, r.status, r.created_at, r.ended_at, r.eta_json, r.eta_date, r.prev_eta_date, r.departed_at, r.stopover_at, r.hourly_until, r.keep_watching,
   );
   return Number(db.rows("SELECT MAX(id) AS id FROM return_watches")[0].id);
 }
@@ -95,7 +96,7 @@ function watchRow(over: Partial<ReturnWatchRow> = {}): ReturnWatchRow {
   return {
     id: 1, comp_id: COMP, vehicle_cd: "3001", vehicle_name: "架空100か3001", driver_code: "9001", driver_name: "架空　太郎",
     depot_key: "kitakyushu", status: "active", created_at: "", ended_at: null, eta_json: null, eta_date: null,
-    prev_eta_date: null, eta_updated_at: null, departed_at: null, stopover_at: null, hourly_until: null, hourly_sent_at: null, ...over,
+    prev_eta_date: null, eta_updated_at: null, departed_at: null, stopover_at: null, hourly_until: null, hourly_sent_at: null, keep_watching: 0, ...over,
   };
 }
 
@@ -360,6 +361,49 @@ describe("refreshReturnWatches", () => {
     expect(await listActiveWatches(db, COMP)).toEqual([]);
   });
 
+  it("ずっと監視は帰着しても終わらせず、出発待ちに戻して推定しない。離れたら乗務員を付け直して推定する", async () => {
+    const id = seedWatch({
+      departed_at: "2026-12-03T00:00:00.000Z",
+      keep_watching: 1,
+      eta_json: "{}",
+      eta_date: "2026-12-04",
+      prev_eta_date: "2026-12-03",
+      hourly_until: "2026-12-04",
+    });
+    const { d, sent } = deps({ fetchIchiban: delivered });
+    const at = point({ latitude: KITA.point.lat, longitude: KITA.point.lng, allState: "運行終了" });
+    const r = await refreshReturnWatches(d, COMP, [at], NOW);
+    expect(r).toMatchObject({ arrived: 1, updated: 0, errors: [] });
+    expect(sent).toEqual([expect.stringMatching(/^【帰着】.*北九州営業所に戻りました.*次の出発を待ちます$/)]);
+    expect(db.rows("SELECT status, ended_at, departed_at, stopover_at, eta_json, eta_date, prev_eta_date, eta_updated_at, hourly_until FROM return_watches WHERE id = ?", id)[0]).toEqual({
+      status: "active", ended_at: null, departed_at: null, stopover_at: null, eta_json: null, eta_date: null,
+      prev_eta_date: null, eta_updated_at: null, hourly_until: null,
+    });
+
+    // 営業所にいる間は推定も通知もしない
+    expect(await refreshReturnWatches(d, COMP, [at], NOW)).toMatchObject({ arrived: 0, updated: 0 });
+    expect(sent).toHaveLength(1);
+    expect(db.rows("SELECT eta_json FROM return_watches WHERE id = ?", id)[0].eta_json).toBeNull();
+
+    // 別の乗務員で離れたら、出発を書き、乗務員を付け直して同じ回で推定する
+    const r2 = await refreshReturnWatches(d, COMP, [point({ driverName: "(9002)架空　次郎" })], NOW);
+    expect(r2).toMatchObject({ updated: 1, errors: [] });
+    expect(db.rows("SELECT departed_at, driver_code, driver_name FROM return_watches WHERE id = ?", id)[0]).toEqual({
+      departed_at: NOW.toISOString(), driver_code: "9002", driver_name: "架空　次郎",
+    });
+    expect(db.rows("SELECT eta_json FROM return_watches WHERE id = ?", id)[0].eta_json).not.toBeNull();
+  });
+
+  it("ずっと監視の出発で、乗務員が同じ・付いていないなら書き換えない", async () => {
+    const same = seedWatch({ keep_watching: 1 });
+    const none = seedWatch({ keep_watching: 1, vehicle_cd: "3002" });
+    const { d } = deps({ fetchIchiban: delivered });
+    await refreshReturnWatches(d, COMP, [point({}), point({ vehicleCd: "3002", driverName: "(0)" })], NOW);
+    expect(db.rows("SELECT driver_code FROM return_watches WHERE id IN (?, ?) ORDER BY id", same, none)).toEqual([
+      { driver_code: "9001" }, { driver_code: "9001" },
+    ]);
+  });
+
   it("帰着の通知が失敗しても ended にし、失敗を返す", async () => {
     seedWatch({ departed_at: "2026-12-03T00:00:00.000Z" });
     const { d } = deps({ fetchIchiban: delivered, notify: async () => { throw new Error("宛先未設定"); } });
@@ -521,6 +565,26 @@ describe("handleReturnWatchRoute", () => {
     expect((await call("DELETE", undefined, `?id=${other}`)).status).toBe(404);
     expect(await call("DELETE", undefined, `?id=${id}`)).toEqual({ status: 200, body: { ok: true } });
     expect(db.rows("SELECT status FROM return_watches WHERE id = ?", id)[0].status).toBe("cancelled");
+  });
+
+  it("POST の keep: true でずっと監視として登録し、GET の keep に出る", async () => {
+    expect((await call("POST", { vehicle_cd: "3001", depot_key: "osaka", keep: true })).status).toBe(201);
+    expect(db.rows("SELECT keep_watching FROM return_watches")).toEqual([{ keep_watching: 1 }]);
+    const body = (await call("GET")).body as { watches: { keep: boolean; line_body: string }[] };
+    expect(body.watches[0].keep).toBe(true);
+    expect(body.watches[0].line_body).toBe("架空100か3001 架空　太郎: 営業所で次の出発待ち (ずっと監視)");
+  });
+
+  it("PUT ?id=&keep=on|off でずっと監視を切り替える", async () => {
+    const id = seedWatch();
+    const other = seedWatch({ comp_id: "22222222" });
+    expect(await call("PUT", undefined, `?id=${id}&keep=on`)).toEqual({ status: 200, body: { ok: true, keep: true } });
+    expect(db.rows("SELECT keep_watching FROM return_watches WHERE id = ?", id)).toEqual([{ keep_watching: 1 }]);
+    expect(await call("PUT", undefined, `?id=${id}&keep=off`)).toEqual({ status: 200, body: { ok: true, keep: false } });
+    expect(db.rows("SELECT keep_watching FROM return_watches WHERE id = ?", id)).toEqual([{ keep_watching: 0 }]);
+    expect((await call("PUT", undefined, `?id=${id}&keep=yes`)).status).toBe(400);
+    expect((await call("PUT", undefined, "?id=x&keep=on")).status).toBe(400);
+    expect((await call("PUT", undefined, `?id=${other}&keep=on`)).status).toBe(404);
   });
 
   it("他の method は 405", async () => {
@@ -708,6 +772,7 @@ describe("nearestOutlook (1 時間ごとの 1 行目)", () => {
   const stop = (depotEta: string) => ({ depotEta, reason: "weekend", nextDelivery: { date: "2026-12-07", area: "架空県" } });
   it("寄っている最中 > 寄る見込み (帰着より先) > 帰着 > 推定なし。時刻と中身を分けて返す", () => {
     expect(nearestOutlook(watchRow({ stopover_at: "2026-12-04T23:50:00.000Z", eta_json: etaJson({}) }))).toEqual({ time: "12/5 08:50〜", text: "北九州営業所に寄っています" });
+    expect(nearestOutlook(watchRow({ keep_watching: 1 }))).toEqual({ time: "出発待ち", text: "北九州営業所で次の出発を待っています" });
     expect(nearestOutlook(watchRow({ eta_json: etaJson({ stopover: stop("2026-12-05T10:17:00.000Z") }) }))).toEqual({ time: "12/5 19:17 頃", text: "北九州営業所に寄る見込み" });
     // 寄る見込みが帰着より後なら帰着を出す
     expect(nearestOutlook(watchRow({ eta_json: etaJson({ stopover: stop("2026-12-08T00:00:00.000Z") }) }))).toEqual({ time: "12/7 14:00 頃", text: "北九州営業所に帰着見込み" });
