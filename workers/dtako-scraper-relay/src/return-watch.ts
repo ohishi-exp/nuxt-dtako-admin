@@ -486,6 +486,15 @@ export function describeWatchLines(row: ReturnWatchRow): string {
   return [head, ...items].join("\n");
 }
 
+/**
+ * 毎朝の一覧の 1 台ぶん。「・車両 乗務員」の下に、帰着予定・寄る見込み・積置休み・変更を 1 行ずつ字下げして並べる
+ * (オーナー指示 2026-12-12「見づらい、改行しろ」。1 行に詰めると LINE WORKS で折り返して読めない)。
+ */
+function describeWatchBlock(row: ReturnWatchRow): string {
+  const { head, items } = describeWatchParts(row, false);
+  return [`・${head}`, ...items.map((item) => `　${item}`)].join("\n");
+}
+
 /** 営業所の並び順 (`RETURN_DEPOTS` の順。一覧に無いキーは最後)。 */
 function depotOrder(key: string): number {
   const i = RETURN_DEPOTS.findIndex((d) => d.key === key);
@@ -517,8 +526,8 @@ export function buildDailyMessage(rows: readonly ReturnWatchRow[], now: Date): s
   const blocks = [...groups].map(([key, group]) =>
     [
       `■ ${findReturnDepot(key)?.name ?? key} (${group.length} 台)`,
-      ...group.map((row) => `・${describeWatchLine(row, false)}`),
-    ].join("\n"),
+      ...group.map((row) => describeWatchBlock(row)),
+    ].join("\n\n"),
   );
   return [title, ...blocks].join("\n\n");
 }
