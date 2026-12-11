@@ -1791,6 +1791,8 @@ describe("ALL_TOOLS", () => {
     run_vehicle_state_sync: "mcp.write",
     // send: true で外へメールを送る (宛先は KV scrape_alert_email)。theearth にはログインしない
     run_vehicle_health_report: "mcp.write",
+    // send: true で外へメールを送り、乗務員マスタ同期 (alc employees への書き込み) も走らせる
+    run_license_expiry_mail: "mcp.write",
     // etc-meisai.jp へ各アカウントでログインし、R2 と DO の storage に書く (Refs #1287)
     run_etc_scrape: "mcp.write",
     // 読取日の zip を theearth から取り直し、D1 の run_date を書く (Refs #1287)

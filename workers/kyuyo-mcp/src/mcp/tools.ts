@@ -2482,6 +2482,57 @@ export const runVehicleHealthReportTool = {
   },
 };
 
+// ── run_license_expiry_mail ──────────────────────────────────────────────────
+
+const runLicenseExpiryMailArgs = z
+  .object({
+    comp_id: z
+      .string()
+      .regex(/^\d{8}$/)
+      .describe(
+        "会社 (8桁の数字)。**省略値は無い** (run_driver_master_sync と同じ — kyuyo-mcp は " +
+          "DTAKO_ACCOUNTS を持たないので全社ループができない)",
+      ),
+    send: z
+      .boolean()
+      .optional()
+      .describe(
+        "true で乗務員マスタ同期を 1 回走らせ、**今すぐメールも送る** (宛先は取り込み失敗メールと同じ " +
+          "KV scrape_alert_email)。省略 / false は直近の同期が残した一覧を返すだけで送らない",
+      ),
+  })
+  .strict();
+
+/**
+ * 免許証の有効期限 (期限切れ・期限まで 1 か月以内の在籍乗務員) の一覧。毎朝 7:00 JST に
+ * 取り込み失敗メールと同じ宛先へ送っているメールと同じ中身。`send: true` で今すぐ送る。
+ *
+ * relay の `POST /kintai-relay/license-expiry` を X-Alc-Proxy-Secret で叩くだけ — 判定は relay の
+ * `license-expiry-mail.ts`、一覧の元は乗務員マスタ同期が theearth から読んだもの。
+ */
+export const runLicenseExpiryMailTool = {
+  name: "run_license_expiry_mail",
+  description:
+    "免許証の有効期限が切れている / 1 か月以内に切れる在籍乗務員の一覧 (毎朝 7:00 JST に取り込み失敗メールと " +
+    "同じ宛先へ送っているメールと同じ中身。該当者 0 名でも毎日送っている)。" +
+    "**既定は直近の乗務員マスタ同期 (JST 7/12/15/17/19 時) が残した一覧を返すだけで送らない** " +
+    "(theearth にはログインしない)。**send: true で同期を 1 回走らせて今すぐメールも送る** (theearth に " +
+    "ログインする・数十秒かかる)。応答は `{ok, comp_id, mail_attempted, license_expiry: {as_of, today, limit, " +
+    "expired:[{code,name,expiry,daysLeft}], soon:[…], unregistered} | null, error?}`。license_expiry が null は " +
+    "まだ一度も同期が一覧を残していない。**mail_attempted は送信を試みたかであって届いたかではない**。",
+  inputSchema: runLicenseExpiryMailArgs,
+  // **write tool。** send: true でメールを外へ送り、alc の employees へも書くので read tool と同じ扱いにしない
+  requiresScope: "mcp.write",
+  execute: async (env: Env, args: z.infer<typeof runLicenseExpiryMailArgs>) => {
+    return await callRelay(
+      env,
+      "/kintai-relay/license-expiry",
+      { comp_id: args.comp_id, send: args.send === true },
+      { maxChars: RELAY_ERROR_MAX_CHARS },
+    );
+  },
+};
+
 // ── run_etc_scrape ───────────────────────────────────────────────────────────
 
 /** ETC アカウントの user_id を末尾 4 桁だけにする (relay の `maskUserId` と同じ形)。 */
@@ -4138,6 +4189,7 @@ export const ALL_TOOLS: ToolEntry<z.ZodTypeAny>[] = [
   getDriverMasterStatusTool as unknown as ToolEntry<z.ZodTypeAny>,
   runVehicleStateSyncTool as unknown as ToolEntry<z.ZodTypeAny>,
   runVehicleHealthReportTool as unknown as ToolEntry<z.ZodTypeAny>,
+  runLicenseExpiryMailTool as unknown as ToolEntry<z.ZodTypeAny>,
   runEtcScrapeTool as unknown as ToolEntry<z.ZodTypeAny>,
   runEtcRunConfirmTool as unknown as ToolEntry<z.ZodTypeAny>,
   getEtcAccountsTool as unknown as ToolEntry<z.ZodTypeAny>,
