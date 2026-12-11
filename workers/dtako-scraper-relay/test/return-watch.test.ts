@@ -233,20 +233,26 @@ describe("文面", () => {
       ],
       NOW,
     );
-    const lines = msg.split("\n").map((l) => l.replace(/ 架空　太郎.*$/, ""));
-    expect(lines).toEqual([
+    const heads = msg.split("\n").filter((l) => !l.startsWith("　")).map((l) => l.replace(/ 架空　太郎.*$/, ""));
+    expect(heads).toEqual([
       "【帰着予定】12/4 朝 (6 台)",
       "",
       "■ 大阪営業所 (3 台)",
+      "",
       "・O-早",
+      "",
       "・O-推定なし",
+      "",
       "・O-推定なし2",
       "",
       "■ 北九州営業所 (2 台)",
+      "",
       "・K-早",
+      "",
       "・K-遅",
       "",
       "■ nowhere (1 台)",
+      "",
       "・X-未知",
     ]);
   });
@@ -254,8 +260,12 @@ describe("文面", () => {
   it("日次の一覧と帰着", () => {
     expect(buildDailyMessage([], NOW)).toBe("【帰着予定】12/4 朝 (0 台)\n監視中の車両はありません");
     expect(buildDailyMessage([watchRow({ eta_json: eta({}) })], NOW)).toBe(
-      "【帰着予定】12/4 朝 (1 台)\n\n■ 北九州営業所 (1 台)\n・架空100か3001 架空　太郎: 12/5 12:30 頃 (現在地から)",
+      "【帰着予定】12/4 朝 (1 台)\n\n■ 北九州営業所 (1 台)\n\n・架空100か3001 架空　太郎\n　12/5 12:30 頃 (現在地から)",
     );
+    // 項目が複数あれば 1 行ずつ字下げして並べる
+    expect(
+      buildDailyMessage([watchRow({ eta_json: eta({}), eta_date: "2026-12-05", prev_eta_date: "2026-12-04" })], NOW).split("\n").slice(4),
+    ).toEqual(["・架空100か3001 架空　太郎", "　12/5 12:30 頃 (現在地から)", "　※変更 12/4→12/5"]);
     expect(buildArrivedMessage(watchRow(), KITA, snap({ allState: "運行終了" }), NOW)).toBe(
       "【帰着】架空100か3001 架空　太郎 が北九州営業所に戻りました (運行終了, 12/4 10:00 確認)",
     );
