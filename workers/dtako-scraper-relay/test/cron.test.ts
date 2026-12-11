@@ -360,12 +360,12 @@ describe('runScheduledCron: driver-master', () => {
       {
         doKey: 'scraper-comp-27324455',
         path: '/cron/driver-master',
-        body: { comp_id: '27324455', trigger: 'cron' },
+        body: { comp_id: '27324455', trigger: 'cron', license_mail: '1' },
       },
       {
         doKey: 'scraper-comp-99999999',
         path: '/cron/driver-master',
-        body: { comp_id: '99999999', trigger: 'cron' },
+        body: { comp_id: '99999999', trigger: 'cron', license_mail: '1' },
       },
     ])
     // ★ tenant_id は cron が運ばない (DO が DTAKO_ACCOUNTS から引く)。body に
@@ -373,6 +373,21 @@ describe('runScheduledCron: driver-master', () => {
     expect(JSON.stringify(calls)).not.toContain('tenant')
     expect(results).toHaveLength(2)
     expect(results.every((r) => r.kind === 'driver-master' && r.ok)).toBe(true)
+  })
+
+  // 免許証の有効期限メールは JST 7 時の回だけ (1 日 1 回)。他の回は札を付けない。
+  it('JST 7 時以外の回は license_mail を付けない', async () => {
+    const calls: Array<{ doKey: string; path: string; body: Record<string, string> }> = []
+    await runScheduledCron(
+      DRIVER_MASTER_SYNC_CRON,
+      { dtakoAccountsRaw: DTAKO_ACCOUNTS_JSON },
+      okDoCall(calls),
+      new Date('2026-09-02T03:00:00Z'), // 12:00 JST
+    )
+    expect(calls.map((c) => c.body)).toEqual([
+      { comp_id: '27324455', trigger: 'cron' },
+      { comp_id: '99999999', trigger: 'cron' },
+    ])
   })
 
   it('DO 呼び出しの失敗は per-account の error result になる', async () => {
