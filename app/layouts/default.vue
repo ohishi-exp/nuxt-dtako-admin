@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { AuthToolbar } from '@ippoan/auth-client'
+import { resolveCodeVersion } from '~/utils/code-version'
 
 const route = useRoute()
+// いま動いている画面の版 (タグのビルドだけ `v0.0.N`。staging / preview / ローカルは `unknown`)。
+// 本番に切り替わったか (flip) を画面で確かめられるよう、サイドバーの一番下に出す。
+const appVersion = resolveCodeVersion(useRuntimeConfig().public.codeVersion)
 
 const navigation = [
   { label: 'アップロード', icon: 'i-lucide-upload', to: '/upload' },
@@ -79,6 +83,9 @@ const navigation = [
           :show-qr="false"
           show-org-slug
         />
+        <p class="px-3 pt-1 text-xs text-gray-400 dark:text-gray-500" data-testid="app-version">
+          ver {{ appVersion }}
+        </p>
       </div>
     </aside>
 
