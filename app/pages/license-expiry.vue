@@ -36,6 +36,15 @@ const loading = ref(false)
 const sending = ref(false)
 const pageError = ref('')
 const notifyResult = ref('')
+// 任意の期限 (YYYY-MM-DD)。空 = 今日から 1 か月 (毎朝のメールと同じ)。「今すぐ送る」もこの期限で送る
+const until = ref('')
+
+function untilQuery(): string {
+  return until.value ? `?until=${encodeURIComponent(until.value)}` : ''
+}
+
+/** 「〜までに期限」の見出し。期限が 1 か月 (既定) のときは今までどおり「1 か月以内」 */
+const soonTitle = computed(() => (until.value && snapshot.value ? `${slash(snapshot.value.limit)} までに期限` : '1 か月以内に期限'))
 
 function authHeaders(): Record<string, string> {
   const token = currentAccessToken()
@@ -64,7 +73,7 @@ async function load() {
   if (!viewerComp.value) return
   loading.value = true
   try {
-    const view = await $fetch<LicenseExpiryView>('/restraint-api/license-expiry', { headers: authHeaders() })
+    const view = await $fetch<LicenseExpiryView>(`/restraint-api/license-expiry${untilQuery()}`, { headers: authHeaders() })
     snapshot.value = view.license_expiry
     loaded.value = true
     pageError.value = ''
@@ -82,12 +91,12 @@ async function notifyNow() {
   sending.value = true
   notifyResult.value = ''
   try {
-    const view = await $fetch<LicenseExpiryView>('/restraint-api/license-expiry/notify', { method: 'POST', headers: authHeaders() })
+    const view = await $fetch<LicenseExpiryView>(`/restraint-api/license-expiry/notify${untilQuery()}`, { method: 'POST', headers: authHeaders() })
     snapshot.value = view.license_expiry
     loaded.value = true
     const s = view.license_expiry
     notifyResult.value = s
-      ? `期限切れ ${s.expired.length} 名・1 か月以内 ${s.soon.length} 名の一覧で送信しました (宛先は取り込み失敗メールと同じ)`
+      ? `${soonTitle.value} ${s.soon.length} 名・期限切れ ${s.expired.length} 名の一覧で送信しました (宛先は取り込み失敗メールと同じ)`
       : '送信しました (宛先は取り込み失敗メールと同じ)'
     pageError.value = ''
   }
@@ -140,6 +149,13 @@ onMounted(async () => {
         @update:model-value="(v: string) => changeComp(v)"
       />
       <span v-else class="text-sm text-gray-500">{{ dtakoCompDisplay(viewerComp) }}</span>
+      <label class="flex items-center gap-1 text-sm text-gray-600 dark:text-gray-300">
+        期限
+        <UInput v-model="until" type="date" size="sm" class="w-40" :disabled="loading || sending" @change="load" />
+      </label>
+      <UButton v-if="until" size="sm" variant="ghost" :disabled="loading || sending" @click="until = ''; load()">
+        1 か月に戻す
+      </UButton>
       <UButton size="sm" variant="outline" icon="i-lucide-refresh-cw" :loading="loading" :disabled="!viewerComp || sending" @click="load">
         再読み込み
       </UButton>
@@ -150,7 +166,8 @@ onMounted(async () => {
     </div>
 
     <p class="text-sm text-gray-500">
-      免許証の有効期限が切れている、または 1 か月以内に切れる在籍乗務員の一覧です (退職者は出しません)。
+      免許証の有効期限が切れている、または期限 (既定は今日から 1 か月) までに切れる在籍乗務員の一覧です (退職者は出しません)。
+      「期限」に日付を入れると、その日までに切れる人で点検できます (「今すぐメールで送る」もその期限で送ります)。
       一覧は乗務員マスタの同期 (7/12/15/17/19 時) が theearth から読んだもので、
       毎朝 7:00 に同じ一覧を取り込み失敗メールと同じ宛先へ送っています (該当者がいない日も送ります)。
       「今すぐメールで送る」は theearth の乗務員マスタを読み直してから送るので、数十秒かかります。
@@ -173,7 +190,8 @@ onMounted(async () => {
         </template>
       </p>
 
-      <section v-for="group in [{ title: '期限切れ', rows: snapshot.expired, cls: 'text-red-600' }, { title: '1 か月以内に期限', rows: snapshot.soon, cls: 'text-amber-600' }]" :key="group.title" class="space-y-2">
+      <!-- 先に「これから切れる人」、後に「もう切れている人」(ユーザー指示 2026-12-12) -->
+      <section v-for="group in [{ title: soonTitle, rows: snapshot.soon, cls: 'text-amber-600' }, { title: '期限切れ', rows: snapshot.expired, cls: 'text-red-600' }]" :key="group.title" class="space-y-2">
         <h2 class="font-semibold">
           {{ group.title }} ({{ group.rows.length }} 名)
         </h2>

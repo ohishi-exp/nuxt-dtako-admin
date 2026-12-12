@@ -2500,6 +2500,14 @@ const runLicenseExpiryMailArgs = z
         "true で乗務員マスタ同期を 1 回走らせ、**今すぐメールも送る** (宛先は取り込み失敗メールと同じ " +
           "KV scrape_alert_email)。省略 / false は直近の同期が残した一覧を返すだけで送らない",
       ),
+    until: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .optional()
+      .describe(
+        "一覧に載せる期限の上限 (YYYY-MM-DD)。**省略すると今日から 1 か月** (毎朝のメールと同じ)。" +
+          "send: true と一緒に渡すと、送る 1 通もこの期限の一覧になる",
+      ),
   })
   .strict();
 
@@ -2519,7 +2527,9 @@ export const runLicenseExpiryMailTool = {
     "(theearth にはログインしない)。**send: true で同期を 1 回走らせて今すぐメールも送る** (theearth に " +
     "ログインする・数十秒かかる)。応答は `{ok, comp_id, mail_attempted, license_expiry: {as_of, today, limit, " +
     "expired:[{code,name,expiry,daysLeft}], soon:[…], unregistered} | null, error?}`。license_expiry が null は " +
-    "まだ一度も同期が一覧を残していない。**mail_attempted は送信を試みたかであって届いたかではない**。",
+    "まだ一度も同期が一覧を残していない。**until (YYYY-MM-DD) で任意の期限まで**を一覧にできる (既定は今日から " +
+    "1 か月。soon が「今日〜until」、expired が「切れている人」)。" +
+    "**mail_attempted は送信を試みたかであって届いたかではない**。",
   inputSchema: runLicenseExpiryMailArgs,
   // **write tool。** send: true でメールを外へ送り、alc の employees へも書くので read tool と同じ扱いにしない
   requiresScope: "mcp.write",
@@ -2527,7 +2537,7 @@ export const runLicenseExpiryMailTool = {
     return await callRelay(
       env,
       "/kintai-relay/license-expiry",
-      { comp_id: args.comp_id, send: args.send === true },
+      { comp_id: args.comp_id, send: args.send === true, ...(args.until ? { until: args.until } : {}) },
       { maxChars: RELAY_ERROR_MAX_CHARS },
     );
   },
