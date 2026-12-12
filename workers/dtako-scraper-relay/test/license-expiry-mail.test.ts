@@ -70,6 +70,13 @@ describe('selectLicenseExpiry', () => {
       ['5', 31],
     ])
     expect(r.unregistered).toBe(1)
+    // 誰が未登録かも返す (退職者は入れない)
+    expect(r.unregisteredDrivers).toEqual([{ code: '7', name: '乗務員7' }])
+  })
+
+  it('未登録の人は乗務員CD 順', () => {
+    const r = selectLicenseExpiry([d('20', null), d('10', null)], today)
+    expect(r.unregisteredDrivers!.map((x) => x.code)).toEqual(['10', '20'])
   })
 })
 
@@ -82,7 +89,7 @@ describe('buildLicenseExpiryEmail', () => {
     expect(m.body).not.toContain('未登録')
   })
 
-  it('期限切れと 1 か月以内を並べ、未登録の人数を末尾に書く', () => {
+  it('期限切れと 1 か月以内を並べ、未登録の人を末尾に名前で書く', () => {
     const m = buildLicenseExpiryEmail('27324455', '2026-12-11', {
       expired: [{ code: '1', name: '甲', expiry: '2026-12-01', daysLeft: -10 }],
       soon: [
@@ -90,6 +97,10 @@ describe('buildLicenseExpiryEmail', () => {
         { code: '4', name: '丙', expiry: '2026-12-20', daysLeft: 9 },
       ],
       unregistered: 2,
+      unregisteredDrivers: [
+        { code: '7', name: '丁' },
+        { code: '8', name: '戊' },
+      ],
     })
     expect(m.subject).toBe('[dtako] 免許証の有効期限 2026/12/11 1 か月以内 2 名・期限切れ 1 名')
     // 「1 か月以内」が上、「期限切れ」が下 (ユーザー指示 2026-12-12)
@@ -103,8 +114,15 @@ describe('buildLicenseExpiryEmail', () => {
       '■ 期限切れ 1 名',
       '  1 甲  2026/12/01 (10 日超過)',
       '',
-      '(有効期限が未登録の在籍乗務員: 2 名)',
+      '■ 有効期限が未登録 2 名',
+      '  7 丁',
+      '  8 戊',
     ])
+  })
+
+  it('名前を持たない古い一覧は、未登録の人数だけ書く', () => {
+    const m = buildLicenseExpiryEmail('c', '2026-12-11', { expired: [], soon: [], unregistered: 1 })
+    expect(m.body.split('\n').slice(-2)).toEqual(['', '■ 有効期限が未登録 1 名'])
   })
 
   it('片方が 0 名なら「なし」', () => {
@@ -159,6 +177,7 @@ describe('licenseDriversOf / buildLicenseExpirySnapshot', () => {
       expired: [{ code: '1', name: '乗務員1', expiry: '2026-12-01', daysLeft: -10 }],
       soon: [],
       unregistered: 0,
+      unregisteredDrivers: [],
       drivers: [{ code: '1', name: '乗務員1', expiry: '2026-12-01' }],
     })
   })

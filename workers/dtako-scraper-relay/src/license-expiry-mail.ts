@@ -41,6 +41,9 @@ export interface LicenseExpirySelection {
   soon: LicenseExpiryEntry[];
   /** 在籍者のうち有効期限が未登録の人数。 */
   unregistered: number;
+  /** 有効期限が未登録の在籍者 (乗務員CD 順)。人数だけでなく誰かを出す (ユーザー指示 2026-12-12)。
+   * この項目より前に残った一覧には無い。 */
+  unregisteredDrivers?: Array<{ code: string; name: string }>;
 }
 
 const DAY_MS = 24 * 3600 * 1000;
@@ -153,11 +156,11 @@ export function selectLicenseExpiry(
 ): LicenseExpirySelection {
   const expired: LicenseExpiryEntry[] = [];
   const soon: LicenseExpiryEntry[] = [];
-  let unregistered = 0;
+  const unregisteredDrivers: Array<{ code: string; name: string }> = [];
   for (const d of drivers) {
     if (d.retired) continue;
     if (!d.expiry) {
-      unregistered += 1;
+      unregisteredDrivers.push({ code: d.code, name: d.name });
       continue;
     }
     if (d.expiry > limit) continue;
@@ -166,7 +169,13 @@ export function selectLicenseExpiry(
   }
   const order = (a: LicenseExpiryEntry, b: LicenseExpiryEntry) =>
     a.expiry === b.expiry ? a.code.localeCompare(b.code) : a.expiry < b.expiry ? -1 : 1;
-  return { expired: expired.sort(order), soon: soon.sort(order), unregistered };
+  unregisteredDrivers.sort((a, b) => a.code.localeCompare(b.code));
+  return {
+    expired: expired.sort(order),
+    soon: soon.sort(order),
+    unregistered: unregisteredDrivers.length,
+    unregisteredDrivers,
+  };
 }
 
 function slash(date: string): string {
@@ -210,7 +219,11 @@ export function buildLicenseExpiryEmail(
     lines.push(`■ ${soonLabel}に期限 ${soon.length} 名`, ...(soon.length ? soon.map(entryLine) : ["  なし"]), "");
     lines.push(`■ 期限切れ ${expired.length} 名`, ...(expired.length ? expired.map(entryLine) : ["  なし"]));
   }
-  if (unregistered > 0) lines.push("", `(有効期限が未登録の在籍乗務員: ${unregistered} 名)`);
+  if (unregistered > 0) {
+    // 名前を出す (人数だけでは誰を登録すればいいか分からない)。名前の無い古い一覧は人数だけ
+    const who = selection.unregisteredDrivers ?? [];
+    lines.push("", `■ 有効期限が未登録 ${unregistered} 名`, ...who.map((d) => `  ${d.code} ${d.name}`));
+  }
   return {
     subject: `[dtako] 免許証の有効期限 ${day} ${total === 0 ? "該当なし" : `${soonLabel} ${soon.length} 名・期限切れ ${expired.length} 名`}`,
     body: lines.join("\n"),
