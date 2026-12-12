@@ -64,6 +64,13 @@ describe("run_license_expiry_mail", () => {
     expect(sentBody(e)).toEqual({ comp_id: COMP_ID, send: true, until: "2027-03-31" });
   });
 
+  it("refresh:true を運ぶ (メールは送らない読み直し)", async () => {
+    const e = env({ ok: true });
+    await runLicenseExpiryMailTool.execute(e, { comp_id: COMP_ID, refresh: true });
+    expect(sentBody(e)).toEqual({ comp_id: COMP_ID, send: false, refresh: true });
+    expect(runLicenseExpiryMailTool.description).toMatch(/メールは送らない/);
+  });
+
   it("send:true をそのまま運ぶ", async () => {
     const e = env({ ok: true });
     await runLicenseExpiryMailTool.execute(e, { comp_id: COMP_ID, send: true });

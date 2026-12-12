@@ -5806,9 +5806,11 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     // ---- 免許証の有効期限 (期限切れ・1 か月以内)。comp は viewer 認可の record.compId だけ ----
     // 一覧は乗務員マスタ同期 (scraper-comp DO) が残すので、そちらへ転送する。GET は見るだけ (theearth に触らない)、
     // notify は同期を 1 回走らせて毎朝 7 時と同じ 1 通を今すぐ送る。宛先は KV scrape_alert_email 固定。
+    // refresh は同期を 1 回走らせて一覧を読み直すだけ (メールは送らない。ユーザー指示 2026-12-12)。
     if (
       (url.pathname === "/restraint-api/license-expiry" && request.method === "GET")
       || (url.pathname === "/restraint-api/license-expiry/notify" && request.method === "POST")
+      || (url.pathname === "/restraint-api/license-expiry/refresh" && request.method === "POST")
     ) {
       const stub = this.env.RELAY.get(this.env.RELAY.idFromName(`scraper-comp-${record!.compId}`));
       const res = await stub.fetch("https://relay.internal/cron/license-expiry", {
@@ -5816,7 +5818,8 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           comp_id: record!.compId,
-          ...(request.method === "POST" ? { send: "1" } : {}),
+          ...(url.pathname.endsWith("/notify") ? { send: "1" } : {}),
+          ...(url.pathname.endsWith("/refresh") ? { refresh: "1" } : {}),
           // 任意の期限 (?until=YYYY-MM-DD)。検証は転送先の DO が持つ
           ...(url.searchParams.get("until") ? { until: url.searchParams.get("until") } : {}),
         }),
@@ -7708,14 +7711,16 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
    * - 既定 (send なし) は**直近の同期が残した一覧を返すだけ** — theearth にはログインしない
    * - `send: "1"` は乗務員マスタ同期を 1 回走らせて (cron と同じ `runDriverMasterSync`)、毎朝 7 時と同じ
    *   1 通を今すぐ送る。theearth の一覧を読み直すので一覧も最新になる
+   * - `refresh: "1"` は同期を 1 回走らせて一覧を読み直すだけ (メールは送らない)
    */
   private async handleCronLicenseExpiry(request: Request): Promise<Response> {
-    let body: { comp_id?: unknown; send?: unknown; until?: unknown };
+    let body: { comp_id?: unknown; send?: unknown; refresh?: unknown; until?: unknown };
     try {
       body = (await request.json()) as typeof body;
     } catch {
       return dvrJsonError(400, "body must be JSON");
     }
+    const send = body.send === "1";
     const compId = typeof body.comp_id === "string" ? body.comp_id.trim() : "";
     if (!compId) return dvrJsonError(400, "comp_id は必須です");
     // 任意の期限 (YYYY-MM-DD)。未指定は 1 か月 (ユーザー指示 2026-12-12「任意の期限で点検」)
@@ -7724,7 +7729,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     // 残った一覧を「今日」基準・指定の期限で振り分け直して返す。drivers の無い古い一覧はそのまま (期限は変えられない)
     const view = (snap: LicenseExpirySnapshot | null) =>
       withoutDrivers(snap ? (reselectLicenseExpiry(snap, until, new Date()) ?? snap) : null);
-    if (body.send !== "1") {
+    if (!send && body.refresh !== "1") {
       const last = (await this.ctx.storage.get<LicenseExpirySnapshot>(LICENSE_EXPIRY_LAST_KEY)) ?? null;
       return Response.json({ ok: true, comp_id: compId, mail_attempted: false, license_expiry: view(last) });
     }
@@ -7732,16 +7737,17 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     if (!account) {
       return Response.json({ error: `comp_id=${compId} が DTAKO_ACCOUNTS に見つかりません` }, { status: 500 });
     }
-    const res = await this.enqueueScrape(() => this.runDriverMasterSync(account, "manual", true, until));
+    // send: 同期 + 1 通。refresh: 同期だけ (theearth の一覧を読み直して残し直す。メールは送らない)
+    const res = await this.enqueueScrape(() => this.runDriverMasterSync(account, "manual", send, until));
     const sync = (await res.json()) as { error?: string };
-    // 同期が落ちても「確認できず」の 1 通は送っている。一覧は前回のものを返す (無ければ null)
+    // 同期が落ちたら一覧は前回のものを返す (無ければ null)。send なら「確認できず」の 1 通は送っている
     const last = (await this.ctx.storage.get<LicenseExpirySnapshot>(LICENSE_EXPIRY_LAST_KEY)) ?? null;
     return Response.json(
       {
         ok: res.ok,
         comp_id: compId,
         // 送信は best-effort (届いたかは分からない) ので「送った」とは書かない
-        mail_attempted: true,
+        mail_attempted: send,
         license_expiry: view(last),
         ...(res.ok ? {} : { error: sync.error ?? `乗務員マスタ同期が HTTP ${res.status}` }),
       },

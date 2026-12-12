@@ -34,6 +34,7 @@ const snapshot = ref<LicenseExpirySnapshot | null>(null)
 const loaded = ref(false)
 const loading = ref(false)
 const sending = ref(false)
+const refreshing = ref(false)
 const pageError = ref('')
 const notifyResult = ref('')
 // 任意の期限 (YYYY-MM-DD)。空 = 今日から 1 か月 (毎朝のメールと同じ)。「今すぐ送る」もこの期限で送る
@@ -83,6 +84,24 @@ async function load() {
   }
   finally {
     loading.value = false
+  }
+}
+
+/** theearth の乗務員マスタを読み直して一覧を最新にする (メールは送らない)。数十秒かかる。 */
+async function refreshNow() {
+  refreshing.value = true
+  notifyResult.value = ''
+  try {
+    const view = await $fetch<LicenseExpiryView>(`/restraint-api/license-expiry/refresh${untilQuery()}`, { method: 'POST', headers: authHeaders() })
+    snapshot.value = view.license_expiry
+    loaded.value = true
+    pageError.value = ''
+  }
+  catch (e) {
+    pageError.value = describeCaughtError(e, 'もう一度「theearth から読み直す」を押してください')
+  }
+  finally {
+    refreshing.value = false
   }
 }
 
@@ -151,15 +170,18 @@ onMounted(async () => {
       <span v-else class="text-sm text-gray-500">{{ dtakoCompDisplay(viewerComp) }}</span>
       <label class="flex items-center gap-1 text-sm text-gray-600 dark:text-gray-300">
         期限
-        <UInput v-model="until" type="date" size="sm" class="w-40" :disabled="loading || sending" @change="load" />
+        <UInput v-model="until" type="date" size="sm" class="w-40" :disabled="loading || sending || refreshing" @change="load" />
       </label>
-      <UButton v-if="until" size="sm" variant="ghost" :disabled="loading || sending" @click="until = ''; load()">
+      <UButton v-if="until" size="sm" variant="ghost" :disabled="loading || sending || refreshing" @click="until = ''; load()">
         1 か月に戻す
       </UButton>
-      <UButton size="sm" variant="outline" icon="i-lucide-refresh-cw" :loading="loading" :disabled="!viewerComp || sending" @click="load">
+      <UButton size="sm" variant="outline" icon="i-lucide-refresh-cw" :loading="loading" :disabled="!viewerComp || sending || refreshing" @click="load">
         再読み込み
       </UButton>
-      <UButton size="sm" variant="outline" icon="i-lucide-send" :loading="sending" :disabled="!viewerComp || loading" @click="notifyNow">
+      <UButton size="sm" variant="outline" icon="i-lucide-download" :loading="refreshing" :disabled="!viewerComp || loading || sending" @click="refreshNow">
+        theearth から読み直す
+      </UButton>
+      <UButton size="sm" variant="outline" icon="i-lucide-send" :loading="sending" :disabled="!viewerComp || loading || refreshing" @click="notifyNow">
         今すぐメールで送る
       </UButton>
       <span v-if="notifyResult" class="text-sm text-green-600">{{ notifyResult }}</span>
@@ -170,7 +192,8 @@ onMounted(async () => {
       「期限」に日付を入れると、その日までに切れる人で点検できます (「今すぐメールで送る」もその期限で送ります)。
       一覧は乗務員マスタの同期 (7/12/15/17/19 時) が theearth から読んだもので、
       毎朝 7:00 に同じ一覧を取り込み失敗メールと同じ宛先へ送っています (該当者がいない日も送ります)。
-      「今すぐメールで送る」は theearth の乗務員マスタを読み直してから送るので、数十秒かかります。
+      「再読み込み」は最後の同期の一覧を出すだけ、「theearth から読み直す」は乗務員マスタを読み直して一覧を最新にします (メールは送りません)。
+      「theearth から読み直す」と「今すぐメールで送る」は数十秒かかります。
     </p>
 
     <UAlert v-if="pageError" color="error" variant="subtle" :description="pageError" />
