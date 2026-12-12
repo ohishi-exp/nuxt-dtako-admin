@@ -3,6 +3,9 @@ import {
   addOneMonth,
   buildLicenseExpirySnapshot,
   licenseDriversOf,
+  parseLicenseUntil,
+  reselectLicenseExpiry,
+  withoutDrivers,
   buildLicenseExpiryEmail,
   isLicenseMailTick,
   selectLicenseExpiry,
@@ -88,16 +91,17 @@ describe('buildLicenseExpiryEmail', () => {
       ],
       unregistered: 2,
     })
-    expect(m.subject).toBe('[dtako] 免許証の有効期限 2026/12/11 期限切れ 1 名・1 か月以内 2 名')
+    expect(m.subject).toBe('[dtako] 免許証の有効期限 2026/12/11 1 か月以内 2 名・期限切れ 1 名')
+    // 「1 か月以内」が上、「期限切れ」が下 (ユーザー指示 2026-12-12)
     expect(m.body.split('\n')).toEqual([
       '【免許証の有効期限】comp_id 27324455 / 2026/12/11 時点 (期限の 1 か月前 = 2027/01/11 までを表示)',
-      '',
-      '■ 期限切れ 1 名',
-      '  1 甲  2026/12/01 (10 日超過)',
       '',
       '■ 1 か月以内に期限 2 名',
       '  3 乙  2026/12/11 (本日まで)',
       '  4 丙  2026/12/20 (あと 9 日)',
+      '',
+      '■ 期限切れ 1 名',
+      '  1 甲  2026/12/01 (10 日超過)',
       '',
       '(有効期限が未登録の在籍乗務員: 2 名)',
     ])
@@ -110,12 +114,13 @@ describe('buildLicenseExpiryEmail', () => {
       unregistered: 0,
     })
     expect(a.body).toContain('■ 期限切れ 0 名\n  なし')
+    expect(a.body.indexOf('■ 1 か月以内')).toBeLessThan(a.body.indexOf('■ 期限切れ'))
     const b = buildLicenseExpiryEmail('c', '2026-12-11', {
       expired: [{ code: '1', name: '甲', expiry: '2026-12-01', daysLeft: -10 }],
       soon: [],
       unregistered: 0,
     })
-    expect(b.body).toContain('■ 1 か月以内に期限 0 名\n  なし')
+    expect(b.body).toContain('■ 1 か月以内に期限 0 名\n  なし\n')
   })
 
   it('一覧を読めなかった回も「確認できず」で送る', () => {
@@ -154,6 +159,74 @@ describe('licenseDriversOf / buildLicenseExpirySnapshot', () => {
       expired: [{ code: '1', name: '乗務員1', expiry: '2026-12-01', daysLeft: -10 }],
       soon: [],
       unregistered: 0,
+      drivers: [{ code: '1', name: '乗務員1', expiry: '2026-12-01' }],
     })
+  })
+
+  it('snapshot の drivers は在籍者だけ (退職者を残さない)', () => {
+    const snap = buildLicenseExpirySnapshot([d('1', '2026-12-01'), d('2', null), d('9', '2026-12-01', true)], new Date('2026-12-10T22:00:00Z'))
+    expect(snap.drivers!.map((x) => x.code)).toEqual(['1', '2'])
+  })
+})
+
+describe('parseLicenseUntil', () => {
+  it('未指定は null、YYYY-MM-DD の実在する日付だけ通す', () => {
+    expect(parseLicenseUntil(undefined)).toBeNull()
+    expect(parseLicenseUntil(null)).toBeNull()
+    expect(parseLicenseUntil('')).toBeNull()
+    expect(parseLicenseUntil('2027-03-31')).toBe('2027-03-31')
+    expect(parseLicenseUntil('2027-02-30')).toHaveProperty('error')
+    expect(parseLicenseUntil('2027/03/31')).toHaveProperty('error')
+    expect(parseLicenseUntil(20270331)).toHaveProperty('error')
+  })
+})
+
+describe('reselectLicenseExpiry / withoutDrivers', () => {
+  const snap = buildLicenseExpirySnapshot(
+    [d('1', '2026-12-01'), d('2', '2027-01-05'), d('3', '2027-03-20'), d('4', null)],
+    new Date('2026-12-10T22:00:00Z'), // 2026-12-11 JST
+  )
+
+  it('★ 任意の期限で振り分け直す。基準日は「今日」(同期した日ではない)', () => {
+    const r = reselectLicenseExpiry(snap, '2027-03-31', new Date('2026-12-12T00:00:00Z'))!
+    expect(r.today).toBe('2026-12-12')
+    expect(r.limit).toBe('2027-03-31')
+    expect(r.as_of).toBe(snap.as_of)
+    expect(r.expired.map((e) => [e.code, e.daysLeft])).toEqual([['1', -11]])
+    expect(r.soon.map((e) => e.code)).toEqual(['2', '3'])
+    expect(r.unregistered).toBe(1)
+  })
+
+  it('until が null なら今日から 1 か月', () => {
+    const r = reselectLicenseExpiry(snap, null, new Date('2026-12-12T00:00:00Z'))!
+    expect(r.limit).toBe('2027-01-12')
+    expect(r.soon.map((e) => e.code)).toEqual(['2'])
+  })
+
+  it('drivers を持たない古い snapshot は振り分け直せない (null)', () => {
+    const { drivers: _d, ...old } = snap
+    expect(reselectLicenseExpiry(old, '2027-03-31', new Date())).toBeNull()
+  })
+
+  it('withoutDrivers は drivers を外す (null は null)', () => {
+    expect(withoutDrivers(snap)).not.toHaveProperty('drivers')
+    expect(withoutDrivers(snap)!.expired).toEqual(snap.expired)
+    expect(withoutDrivers(null)).toBeNull()
+  })
+})
+
+describe('buildLicenseExpiryEmail: 任意の期限', () => {
+  it('1 か月以外の期限は見出し・件名に日付を出す', () => {
+    const m = buildLicenseExpiryEmail(
+      'c',
+      '2026-12-11',
+      { expired: [], soon: [{ code: '3', name: '乙', expiry: '2027-03-20', daysLeft: 99 }], unregistered: 0 },
+      '2027-03-31',
+    )
+    expect(m.subject).toBe('[dtako] 免許証の有効期限 2026/12/11 2027/03/31 まで 1 名・期限切れ 0 名')
+    expect(m.body).toContain('(期限 2027/03/31 までを表示)')
+    expect(m.body).toContain('■ 2027/03/31 までに期限 1 名')
+    const none = buildLicenseExpiryEmail('c', '2026-12-11', { expired: [], soon: [], unregistered: 0 }, '2027-03-31')
+    expect(none.body).toContain('期限切れ・2027/03/31 までに期限が来る乗務員はいません。')
   })
 })

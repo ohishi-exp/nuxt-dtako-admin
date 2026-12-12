@@ -68,8 +68,14 @@ export interface LicenseExpirySnapshot extends LicenseExpirySelection {
   as_of: string;
   /** 振り分けの基準日 (JST の `YYYY-MM-DD`)。`daysLeft` はこの日から数えている。 */
   today: string;
-  /** 「1 か月以内」の上限 (= `addOneMonth(today)`)。 */
+  /** 一覧に載せる期限の上限 (`YYYY-MM-DD`)。既定は `addOneMonth(today)`、画面・MCP の `until` で変えられる。 */
   limit: string;
+  /**
+   * 在籍乗務員全員の 乗務員CD・氏名・有効期限 (退職者は入れない)。**任意の期限で振り分け直す材料**
+   * (`reselectLicenseExpiry`)。DO に残すだけで、画面・MCP へ返すときは外す (`withoutDrivers`)。
+   * この項目より前に残った snapshot には無い。
+   */
+  drivers?: Array<{ code: string; name: string; expiry: string | null }>;
 }
 
 /**
@@ -93,12 +99,58 @@ export function licenseDriversOf(
 /** 判定して snapshot にする。 */
 export function buildLicenseExpirySnapshot(drivers: LicenseDriver[], now: Date): LicenseExpirySnapshot {
   const today = todayJst(now);
-  return { as_of: now.toISOString(), today, limit: addOneMonth(today), ...selectLicenseExpiry(drivers, today) };
+  return {
+    as_of: now.toISOString(),
+    today,
+    limit: addOneMonth(today),
+    ...selectLicenseExpiry(drivers, today),
+    drivers: drivers.filter((d) => !d.retired).map((d) => ({ code: d.code, name: d.name, expiry: d.expiry })),
+  };
 }
 
-/** 期限切れ / 1 か月以内 / 未登録 に振り分ける。並びは期限の早い順 (同日は乗務員CD 順)。 */
-export function selectLicenseExpiry(drivers: LicenseDriver[], today: string): LicenseExpirySelection {
-  const limit = addOneMonth(today);
+/**
+ * 画面・MCP が渡す期限 (`until`) を検証する。未指定 (undefined / null / 空文字) は null (= 既定の 1 か月)。
+ * `YYYY-MM-DD` で暦に実在する日付だけ通す。それ以外は `{error}` (呼び出し元が 400 にする)。
+ */
+export function parseLicenseUntil(raw: unknown): string | null | { error: string } {
+  if (raw === undefined || raw === null || raw === "") return null;
+  const bad = { error: "until は YYYY-MM-DD の日付で指定してください" };
+  if (typeof raw !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return bad;
+  const t = Date.parse(`${raw}T00:00:00Z`);
+  if (Number.isNaN(t) || new Date(t).toISOString().slice(0, 10) !== raw) return bad;
+  return raw;
+}
+
+/**
+ * 残った snapshot を、**今日 (JST) を基準に** `until` までの期限で振り分け直す (`until` が null なら 1 か月)。
+ * `drivers` を持たない古い snapshot は振り分け直せないので null を返す (次の同期で入る)。
+ */
+export function reselectLicenseExpiry(
+  snapshot: LicenseExpirySnapshot,
+  until: string | null,
+  now: Date,
+): LicenseExpirySnapshot | null {
+  if (!snapshot.drivers) return null;
+  const today = todayJst(now);
+  const limit = until ?? addOneMonth(today);
+  const drivers = snapshot.drivers.map((d) => ({ ...d, retired: false }));
+  return { as_of: snapshot.as_of, today, limit, ...selectLicenseExpiry(drivers, today, limit), drivers: snapshot.drivers };
+}
+
+/** 画面・MCP へ返す形 (`drivers` を外す — 全員分は返さない)。 */
+export function withoutDrivers(snapshot: LicenseExpirySnapshot | null): LicenseExpirySnapshot | null {
+  if (!snapshot) return null;
+  const { drivers: _drivers, ...rest } = snapshot;
+  return rest;
+}
+
+/** 期限切れ / `limit` まで (既定 1 か月以内) / 未登録 に振り分ける。並びは期限の早い順 (同日は乗務員CD 順)。
+ * 期限切れも `limit` より後は載せない (`limit` が今日より前のとき)。 */
+export function selectLicenseExpiry(
+  drivers: LicenseDriver[],
+  today: string,
+  limit: string = addOneMonth(today),
+): LicenseExpirySelection {
   const expired: LicenseExpiryEntry[] = [];
   const soon: LicenseExpiryEntry[] = [];
   let unregistered = 0;
@@ -134,9 +186,14 @@ export function buildLicenseExpiryEmail(
   compId: string,
   today: string,
   selection: LicenseExpirySelection | null,
+  limit: string = addOneMonth(today),
 ): { subject: string; body: string } {
   const day = slash(today);
-  const head = `【免許証の有効期限】comp_id ${compId} / ${day} 時点 (期限の 1 か月前 = ${slash(addOneMonth(today))} までを表示)`;
+  const oneMonth = limit === addOneMonth(today);
+  const head = oneMonth
+    ? `【免許証の有効期限】comp_id ${compId} / ${day} 時点 (期限の 1 か月前 = ${slash(limit)} までを表示)`
+    : `【免許証の有効期限】comp_id ${compId} / ${day} 時点 (期限 ${slash(limit)} までを表示)`;
+  const soonLabel = oneMonth ? "1 か月以内" : `${slash(limit)} まで`;
   if (!selection) {
     return {
       subject: `[dtako] 免許証の有効期限 ${day} 確認できず`,
@@ -147,14 +204,15 @@ export function buildLicenseExpiryEmail(
   const total = expired.length + soon.length;
   const lines = [head, ""];
   if (total === 0) {
-    lines.push("期限切れ・期限まで 1 か月以内の乗務員はいません。");
+    lines.push(oneMonth ? "期限切れ・期限まで 1 か月以内の乗務員はいません。" : `期限切れ・${slash(limit)} までに期限が来る乗務員はいません。`);
   } else {
-    lines.push(`■ 期限切れ ${expired.length} 名`, ...(expired.length ? expired.map(entryLine) : ["  なし"]), "");
-    lines.push(`■ 1 か月以内に期限 ${soon.length} 名`, ...(soon.length ? soon.map(entryLine) : ["  なし"]));
+    // 先に「これから切れる人」(手を打てる人)、後に「もう切れている人」(ユーザー指示 2026-12-12)
+    lines.push(`■ ${soonLabel}に期限 ${soon.length} 名`, ...(soon.length ? soon.map(entryLine) : ["  なし"]), "");
+    lines.push(`■ 期限切れ ${expired.length} 名`, ...(expired.length ? expired.map(entryLine) : ["  なし"]));
   }
   if (unregistered > 0) lines.push("", `(有効期限が未登録の在籍乗務員: ${unregistered} 名)`);
   return {
-    subject: `[dtako] 免許証の有効期限 ${day} ${total === 0 ? "該当なし" : `期限切れ ${expired.length} 名・1 か月以内 ${soon.length} 名`}`,
+    subject: `[dtako] 免許証の有効期限 ${day} ${total === 0 ? "該当なし" : `${soonLabel} ${soon.length} 名・期限切れ ${expired.length} 名`}`,
     body: lines.join("\n"),
   };
 }

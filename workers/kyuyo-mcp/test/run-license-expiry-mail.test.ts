@@ -55,6 +55,15 @@ describe("run_license_expiry_mail", () => {
     expect(sentBody(e)).toEqual({ comp_id: COMP_ID, send: false });
   });
 
+  it("until (YYYY-MM-DD) を運ぶ。形の違う until は弾く", async () => {
+    const s = runLicenseExpiryMailTool.inputSchema;
+    expect(s.safeParse({ comp_id: COMP_ID, until: "2027-03-31" }).success).toBe(true);
+    expect(s.safeParse({ comp_id: COMP_ID, until: "2027/03/31" }).success).toBe(false);
+    const e = env({ ok: true });
+    await runLicenseExpiryMailTool.execute(e, { comp_id: COMP_ID, until: "2027-03-31", send: true });
+    expect(sentBody(e)).toEqual({ comp_id: COMP_ID, send: true, until: "2027-03-31" });
+  });
+
   it("send:true をそのまま運ぶ", async () => {
     const e = env({ ok: true });
     await runLicenseExpiryMailTool.execute(e, { comp_id: COMP_ID, send: true });

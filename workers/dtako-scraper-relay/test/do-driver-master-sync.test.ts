@@ -257,7 +257,10 @@ describe('DtakoScraperRelayDO#runDriverMasterSync — 免許証の有効期限�
     expect(snap).toMatchObject({ as_of: '2026-12-10T22:00:00.000Z', today: '2026-12-11', limit: '2027-01-11', unregistered: 0 })
     expect(snap.expired.map((e) => e.code)).toEqual(['1001'])
     expect(snap.soon.map((e) => e.code)).toEqual(['1002'])
-    expect(((await res.json()) as { license_expiry: unknown }).license_expiry).toEqual(snap)
+    // DO には在籍者全員 (任意の期限で振り分け直す材料) を残すが、応答には載せない
+    expect((snap as unknown as { drivers: Array<{ code: string }> }).drivers.map((x) => x.code)).toEqual(['1001', '1002', '1003'])
+    const { drivers: _d, ...shown } = snap as unknown as Record<string, unknown>
+    expect(((await res.json()) as { license_expiry: unknown }).license_expiry).toEqual(shown)
   })
 
   it('/cron/license-expiry: 既定は残った一覧を返すだけ (theearth・alc・メールに触らない)', async () => {
@@ -309,6 +312,39 @@ describe('DtakoScraperRelayDO#runDriverMasterSync — 免許証の有効期限�
     expect(body.error).toBeTruthy()
     expect(body.license_expiry).toBeNull()
     expect(mail).toHaveLength(1)
+  })
+
+  it('★ /cron/license-expiry: until で任意の期限に振り分け直す (今日基準・drivers は返さない)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-10T22:00:00Z'))
+    stubTheearth(ROWS)
+    const { run, licenseExpiry } = makeDO({ status: 200, body: '{"created":0,"updated":4,"skipped":[]}' })
+    await run(ACCOUNT, 'cron')
+
+    const res = await licenseExpiry({ comp_id: COMP_ID, until: '2027-06-30' })
+    const body = (await res.json()) as { license_expiry: { limit: string; soon: Array<{ code: string }>; expired: Array<{ code: string }> } }
+    expect(body.license_expiry.limit).toBe('2027-06-30')
+    expect(body.license_expiry.soon.map((e) => e.code)).toEqual(['1002', '1003'])
+    expect(body.license_expiry.expired.map((e) => e.code)).toEqual(['1001'])
+    expect(body.license_expiry).not.toHaveProperty('drivers')
+
+    expect((await licenseExpiry({ comp_id: COMP_ID, until: '2027/06/30' })).status).toBe(400)
+  })
+
+  it('★ /cron/license-expiry: send + until は、その期限の一覧で 1 通送る', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-10T22:00:00Z'))
+    stubTheearth(ROWS)
+    const mail: Array<{ from: string; to: string; raw: string }> = []
+    const { licenseExpiry } = makeDO({ status: 200, body: '{"created":0,"updated":4,"skipped":[]}' }, undefined, mail)
+
+    const res = await licenseExpiry({ comp_id: COMP_ID, send: '1', until: '2027-06-30' })
+
+    expect(res.status).toBe(200)
+    expect(mail).toHaveLength(1)
+    expect(mail[0]!.raw).toContain('2027/06/30 までに期限 2 名')
+    expect(mail[0]!.raw).toContain('1003 期限 先')
+    expect(((await res.json()) as { license_expiry: { limit: string } }).license_expiry.limit).toBe('2027-06-30')
   })
 
   it('/cron/license-expiry: comp_id 無しは 400、未知の会社は 500', async () => {

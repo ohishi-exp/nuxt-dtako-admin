@@ -137,6 +137,9 @@ import {
   buildLicenseExpiryEmail,
   buildLicenseExpirySnapshot,
   licenseDriversOf,
+  parseLicenseUntil,
+  reselectLicenseExpiry,
+  withoutDrivers,
   todayJst,
   type LicenseExpirySnapshot,
 } from "./license-expiry-mail";
@@ -5811,7 +5814,12 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       const res = await stub.fetch("https://relay.internal/cron/license-expiry", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ comp_id: record!.compId, ...(request.method === "POST" ? { send: "1" } : {}) }),
+        body: JSON.stringify({
+          comp_id: record!.compId,
+          ...(request.method === "POST" ? { send: "1" } : {}),
+          // 任意の期限 (?until=YYYY-MM-DD)。検証は転送先の DO が持つ
+          ...(url.searchParams.get("until") ? { until: url.searchParams.get("until") } : {}),
+        }),
       });
       return new Response(res.body, {
         status: res.status,
@@ -7658,7 +7666,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
    * 宛先・送り口は取り込み失敗のメールと同じ。**throw しない** (同期の結果を変えない)。
    */
   private async mailLicenseExpiry(compId: string, snapshot: LicenseExpirySnapshot | null): Promise<void> {
-    const mail = buildLicenseExpiryEmail(compId, snapshot?.today ?? todayJst(new Date()), snapshot);
+    const mail = buildLicenseExpiryEmail(compId, snapshot?.today ?? todayJst(new Date()), snapshot, snapshot?.limit);
     await sendScrapeAlertEmail(scrapeAlertEmailDeps(this.env), mail.subject, mail.body, {
       license_expiry_mail: compId,
     });
@@ -7702,7 +7710,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
    *   1 通を今すぐ送る。theearth の一覧を読み直すので一覧も最新になる
    */
   private async handleCronLicenseExpiry(request: Request): Promise<Response> {
-    let body: { comp_id?: unknown; send?: unknown };
+    let body: { comp_id?: unknown; send?: unknown; until?: unknown };
     try {
       body = (await request.json()) as typeof body;
     } catch {
@@ -7710,15 +7718,21 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
     const compId = typeof body.comp_id === "string" ? body.comp_id.trim() : "";
     if (!compId) return dvrJsonError(400, "comp_id は必須です");
+    // 任意の期限 (YYYY-MM-DD)。未指定は 1 か月 (ユーザー指示 2026-12-12「任意の期限で点検」)
+    const until = parseLicenseUntil(body.until);
+    if (until !== null && typeof until === "object") return dvrJsonError(400, until.error);
+    // 残った一覧を「今日」基準・指定の期限で振り分け直して返す。drivers の無い古い一覧はそのまま (期限は変えられない)
+    const view = (snap: LicenseExpirySnapshot | null) =>
+      withoutDrivers(snap ? (reselectLicenseExpiry(snap, until, new Date()) ?? snap) : null);
     if (body.send !== "1") {
       const last = (await this.ctx.storage.get<LicenseExpirySnapshot>(LICENSE_EXPIRY_LAST_KEY)) ?? null;
-      return Response.json({ ok: true, comp_id: compId, mail_attempted: false, license_expiry: last });
+      return Response.json({ ok: true, comp_id: compId, mail_attempted: false, license_expiry: view(last) });
     }
     const account = await this.resolveAccount(compId);
     if (!account) {
       return Response.json({ error: `comp_id=${compId} が DTAKO_ACCOUNTS に見つかりません` }, { status: 500 });
     }
-    const res = await this.enqueueScrape(() => this.runDriverMasterSync(account, "manual", true));
+    const res = await this.enqueueScrape(() => this.runDriverMasterSync(account, "manual", true, until));
     const sync = (await res.json()) as { error?: string };
     // 同期が落ちても「確認できず」の 1 通は送っている。一覧は前回のものを返す (無ければ null)
     const last = (await this.ctx.storage.get<LicenseExpirySnapshot>(LICENSE_EXPIRY_LAST_KEY)) ?? null;
@@ -7728,7 +7742,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
         comp_id: compId,
         // 送信は best-effort (届いたかは分からない) ので「送った」とは書かない
         mail_attempted: true,
-        license_expiry: last,
+        license_expiry: view(last),
         ...(res.ok ? {} : { error: sync.error ?? `乗務員マスタ同期が HTTP ${res.status}` }),
       },
       { status: res.ok ? 200 : 502 },
@@ -7740,6 +7754,8 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     account: DtakoAccountRaw,
     trigger: "cron" | "manual" = "manual",
     licenseMail = false,
+    /** 今すぐ送る 1 通の期限 (画面・MCP の until)。null は 1 か月 (毎朝の cron と同じ)。 */
+    licenseUntil: string | null = null,
   ): Promise<Response> {
     const startedAt = new Date().toISOString();
     const jobState = this.makeTheearthLoginJobState();
@@ -7804,7 +7820,10 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       const licenseExpiry = buildLicenseExpirySnapshot(licenseDriversOf(items, retiredCodes, todayJst(now)), now);
       await this.putLicenseExpiryLast(licenseExpiry);
       if (licenseMail) {
-        await this.mailLicenseExpiry(account.comp_id, licenseExpiry);
+        await this.mailLicenseExpiry(
+          account.comp_id,
+          licenseUntil ? reselectLicenseExpiry(licenseExpiry, licenseUntil, now) : licenseExpiry,
+        );
         licenseMail = false;
       }
       const chunks = chunkUpsertItems(items);
@@ -7900,7 +7919,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
         unreadable: result.unreadable,
         theearth_logins: jobState.logins.length,
         theearth_kicked: jobState.logins.some((l) => l.kicked),
-        license_expiry: licenseExpiry,
+        license_expiry: withoutDrivers(licenseExpiry),
       });
     } catch (err) {
       const message = describeUnknownError(err);
