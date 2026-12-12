@@ -16,6 +16,8 @@ interface LicenseExpirySnapshot {
   expired: LicenseExpiryEntry[]
   soon: LicenseExpiryEntry[]
   unregistered: number
+  /** 有効期限が未登録の在籍者 (古い一覧には無い) */
+  unregisteredDrivers?: Array<{ code: string, name: string }>
 }
 interface LicenseExpiryView {
   ok: boolean
@@ -255,6 +257,22 @@ onMounted(async () => {
             </tr>
           </tbody>
         </table>
+      </section>
+
+      <!-- 有効期限が未登録の在籍者 (人数だけでなく誰かを出す。ユーザー指示 2026-12-12) -->
+      <section v-if="snapshot.unregistered > 0" class="space-y-2">
+        <h2 class="font-semibold">
+          有効期限が未登録 ({{ snapshot.unregistered }} 名)
+        </h2>
+        <p v-if="!snapshot.unregisteredDrivers" class="text-sm text-gray-500">
+          この一覧は名前を持たない古い同期のものです。「theearth から読み直す」で名前が出ます。
+        </p>
+        <ul v-else class="divide-y rounded border text-sm dark:border-gray-700">
+          <li v-for="u in snapshot.unregisteredDrivers" :key="u.code" class="flex gap-3 p-2">
+            <span>{{ u.code }}</span>
+            <span>{{ u.name }}</span>
+          </li>
+        </ul>
       </section>
     </template>
   </div>
