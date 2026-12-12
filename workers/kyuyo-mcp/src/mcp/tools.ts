@@ -2500,6 +2500,13 @@ const runLicenseExpiryMailArgs = z
         "true で乗務員マスタ同期を 1 回走らせ、**今すぐメールも送る** (宛先は取り込み失敗メールと同じ " +
           "KV scrape_alert_email)。省略 / false は直近の同期が残した一覧を返すだけで送らない",
       ),
+    refresh: z
+      .boolean()
+      .optional()
+      .describe(
+        "true で乗務員マスタ同期を 1 回走らせて一覧を読み直す (**メールは送らない**)。theearth にログインする・" +
+          "数十秒かかる。send: true と一緒なら send が優先 (読み直して送る)",
+      ),
     until: z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -2525,7 +2532,7 @@ export const runLicenseExpiryMailTool = {
     "同じ宛先へ送っているメールと同じ中身。該当者 0 名でも毎日送っている)。" +
     "**既定は直近の乗務員マスタ同期 (JST 7/12/15/17/19 時) が残した一覧を返すだけで送らない** " +
     "(theearth にはログインしない)。**send: true で同期を 1 回走らせて今すぐメールも送る** (theearth に " +
-    "ログインする・数十秒かかる)。応答は `{ok, comp_id, mail_attempted, license_expiry: {as_of, today, limit, " +
+    "ログインする・数十秒かかる)。**refresh: true は同期だけ走らせて一覧を読み直す (メールは送らない)**。応答は `{ok, comp_id, mail_attempted, license_expiry: {as_of, today, limit, " +
     "expired:[{code,name,expiry,daysLeft}], soon:[…], unregistered} | null, error?}`。license_expiry が null は " +
     "まだ一度も同期が一覧を残していない。**until (YYYY-MM-DD) で任意の期限まで**を一覧にできる (既定は今日から " +
     "1 か月。soon が「今日〜until」、expired が「切れている人」)。" +
@@ -2537,7 +2544,12 @@ export const runLicenseExpiryMailTool = {
     return await callRelay(
       env,
       "/kintai-relay/license-expiry",
-      { comp_id: args.comp_id, send: args.send === true, ...(args.until ? { until: args.until } : {}) },
+      {
+        comp_id: args.comp_id,
+        send: args.send === true,
+        ...(args.refresh === true ? { refresh: true } : {}),
+        ...(args.until ? { until: args.until } : {}),
+      },
       { maxChars: RELAY_ERROR_MAX_CHARS },
     );
   },

@@ -1694,6 +1694,7 @@ export async function handleVehicleStateRun(
  * `POST /kintai-relay/license-expiry` — 免許証の有効期限の一覧 (毎朝 7 時のメールと同じ中身) を返す手動口。
  * body は `{comp_id, send?, until?}`。**comp_id は必須** (全社ループは作らない。`run_driver_master_sync` と同じ)。
  * `until` (YYYY-MM-DD) で一覧の期限を変えられる (既定は 1 か月。送る 1 通も同じ期限になる)。
+ * `refresh: true` は同期を 1 回走らせて一覧を読み直すだけ (メールは送らない)。
  *
  * - 既定は直近の乗務員マスタ同期が残した一覧を返すだけ (theearth にログインしない)
  * - `send` が `true` のときだけ、同期を 1 回走らせて今すぐ 1 通送る (DO `/cron/license-expiry`)
@@ -1711,7 +1712,7 @@ export async function handleLicenseExpiry(request: Request, env: RelayWorkerEnv)
   const caller = request.headers.get("X-Alc-Proxy-Secret") ?? "";
   if (!constantTimeEquals(caller, proxySecret)) return fail(401, "Unauthorized");
 
-  let body: { comp_id?: unknown; send?: unknown; until?: unknown };
+  let body: { comp_id?: unknown; send?: unknown; refresh?: unknown; until?: unknown };
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -1729,6 +1730,7 @@ export async function handleLicenseExpiry(request: Request, env: RelayWorkerEnv)
       body: JSON.stringify({
         comp_id: compId,
         ...(body.send === true ? { send: "1" } : {}),
+        ...(body.refresh === true ? { refresh: "1" } : {}),
         ...(typeof body.until === "string" && body.until ? { until: body.until } : {}),
       }),
     },

@@ -347,6 +347,38 @@ describe('DtakoScraperRelayDO#runDriverMasterSync — 免許証の有効期限�
     expect(((await res.json()) as { license_expiry: { limit: string } }).license_expiry.limit).toBe('2027-06-30')
   })
 
+  it('★ /cron/license-expiry: refresh "1" は同期を走らせて一覧を読み直すだけ (メールは送らない)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-10T22:00:00Z'))
+    stubTheearth(ROWS)
+    const mail: Array<{ from: string; to: string; raw: string }> = []
+    const { calls, licenseExpiry } = makeDO({ status: 200, body: '{"created":0,"updated":4,"skipped":[]}' }, undefined, mail)
+
+    const res = await licenseExpiry({ comp_id: COMP_ID, refresh: '1', until: '2027-06-30' })
+
+    expect(res.status).toBe(200)
+    expect(calls).toHaveLength(1) // 同期は走る
+    expect(mail).toHaveLength(0) // メールは送らない
+    const body = (await res.json()) as { mail_attempted: boolean; license_expiry: { limit: string; soon: Array<{ code: string }> } }
+    expect(body.mail_attempted).toBe(false)
+    expect(body.license_expiry.limit).toBe('2027-06-30')
+    expect(body.license_expiry.soon.map((e) => e.code)).toEqual(['1002', '1003'])
+  })
+
+  it('/cron/license-expiry: refresh で同期が落ちたら 502、メールは送らない', async () => {
+    stubTheearth([])
+    const mail: Array<{ from: string; to: string; raw: string }> = []
+    const { licenseExpiry } = makeDO({ status: 200, body: '{}' }, undefined, mail)
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const res = await licenseExpiry({ comp_id: COMP_ID, refresh: '1' })
+    spy.mockRestore()
+
+    expect(res.status).toBe(502)
+    expect(((await res.json()) as { mail_attempted: boolean }).mail_attempted).toBe(false)
+    expect(mail).toHaveLength(0)
+  })
+
   it('/cron/license-expiry: comp_id 無しは 400、未知の会社は 500', async () => {
     const { licenseExpiry } = makeDO({ status: 200, body: '{}' })
     expect((await licenseExpiry({})).status).toBe(400)
