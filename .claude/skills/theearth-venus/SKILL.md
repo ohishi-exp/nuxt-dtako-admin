@@ -599,7 +599,11 @@ worker 実装: `startWorkRowEdit`(async btnEditButton→delta を envelope 化�
   + `WebForm_DoPostBackWithOptions` を含む、= 未保存警告後の遷移)
 - **`btnPro`/`btnNext`** = 前後運行への遷移 (ButtonGreen)
 - **`btnClose`** = `WinClose()` (別ウィンドウなので閉じるだけ)
-- **`btnMultiManEdit`** = 交代データ修正 (`ShowMultiManEdit()`)
+- **`btnMultiManEdit`** = 交代データ修正 (`ShowMultiManEdit()`)。開く画面は
+  `GET /F-DES1040[MultiManEditDetail].aspx?OpeNo=…&StartOpe=…`。`txtDriver2` の value = 2 人目の CD
+  (1 人乗務は空)、`ddl2Man` の選択中 option = 2 人目の名前。読んでも編集ロックは付かなかった
+  (2026-12-19、2マン 1 件・1 人乗務 1 件)。`btnReg` は登録 + 再集計なので送らない。
+  名前だけなら F-NRS1010 / F-VOS3020 の一覧の `lblDriverName2` にもある (F-DES1010 には無い)
 
 ### F-DES1012 [運行経費入力] の編集フォーム (2026-07-08 実機確定)
 

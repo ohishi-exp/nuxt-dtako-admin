@@ -259,6 +259,9 @@ const rows = ref<DailyReportRow[]>([])
 const sortOk = ref<boolean | null>(null)
 const listLoading = ref(false)
 const listError = ref<string | null>(null)
+/** 運行No → 2 人目の乗務員 (1 人乗務は null、まだ読んでいない運行はキーが無い) */
+const secondDrivers = ref<Record<string, SecondDriver | null>>({})
+const secondDriverError = ref<string | null>(null)
 
 /** 乗務員絞込 (CD または名前の部分一致)。表示は常にこのクライアント側フィルタを
  * 通すが、入力が数値 (CD) の場合は loadList がサーバー側絞込 (F-GOS0030 の
@@ -307,6 +310,8 @@ async function loadList() {
   // 見えている一覧 = 直近の検索結果を保証する。
   rows.value = []
   sortOk.value = null
+  secondDrivers.value = {}
+  secondDriverError.value = null
   try {
     const query: Record<string, string> = {
       from: toReportDateTime(periodForm.from),
@@ -1598,6 +1603,54 @@ function searchTargetOnce() {
 }
 watch(session, searchTargetOnce)
 
+// --- 2マン運行の 2 人目 ---
+// 一覧には 1 人目しか無いので、一覧を出した後に 1 運行ずつ裏で読んで埋める。
+
+interface SecondDriver { cd: string, name: string | null }
+
+/** 編集モーダルを開いている間は読みに行かない (編集中の運行と theearth のセッションを共有するため) */
+const editModalOpen = computed(() => expenseModalOpen.value || workModalOpen.value || reviseModalOpen.value)
+let secondDriverFilling = false
+
+async function fillSecondDrivers() {
+  if (secondDriverFilling) return
+  secondDriverFilling = true
+  try {
+    while (session.value && !editModalOpen.value && !secondDriverError.value) {
+      // 検索し直すと入れ物ごと替わる。前の検索の応答は古い入れ物に入って捨てられる
+      const found = secondDrivers.value
+      const row = filteredRows.value.find(r => !(r.operationNo in found))
+      if (!row) return
+      try {
+        const res = await $fetch<{ second: SecondDriver | null }>('/daily-report-api/second-driver', {
+          headers: authHeaders(),
+          query: { opeNo: row.operationNo, startOpe: row.startDateTime },
+        })
+        found[row.operationNo] = res.second
+      }
+      catch (e) {
+        if (found !== secondDrivers.value) continue
+        if (dailyReportErrorStatus(e) === 401) {
+          expireSession(dailyReportErrorMessage(e))
+          return
+        }
+        secondDriverError.value = dailyReportErrorMessage(e)
+      }
+    }
+  }
+  finally {
+    secondDriverFilling = false
+  }
+}
+watch([filteredRows, editModalOpen], fillSecondDrivers)
+
+/** 「2マン」のホバーに出す乗務員 2 人 (1 行に 1 人)。 */
+function twoManCrew(row: DailyReportRow, second: SecondDriver): string {
+  return [[row.driverCd1, row.driverName1], [second.cd, second.name]]
+    .map(crew => crew.filter(Boolean).join(' '))
+    .join('\n')
+}
+
 /** 名指しの運行が一覧に出たか (検索が終わって 1 行も当たらなければ知らせる) */
 const targetMissing = computed(() =>
   targetOpeNo.value !== null && targetSearch.isTaken() && !listLoading.value && !listError.value
@@ -1676,6 +1729,9 @@ onMounted(() => {
           <div v-if="listError" class="mt-3 text-sm text-red-600 bg-red-50 dark:bg-red-950 rounded-lg p-3">
             {{ listError }}
           </div>
+          <div v-if="secondDriverError" class="mt-3 text-sm text-red-600 bg-red-50 dark:bg-red-950 rounded-lg p-3">
+            2マンの確認を途中で止めました (検索し直すと再開します): {{ secondDriverError }}
+          </div>
           <div v-if="rowZipError" class="mt-3 text-sm text-red-600 bg-red-50 dark:bg-red-950 rounded-lg p-3">
             {{ rowZipError }}
           </div>
@@ -1734,6 +1790,7 @@ onMounted(() => {
                   <th class="py-2 pr-4">車輌名</th>
                   <th class="py-2 pr-4">乗務員CD1</th>
                   <th class="py-2 pr-4">乗務員名1</th>
+                  <th class="py-2 pr-4 whitespace-nowrap">2マン</th>
                   <th class="py-2 pr-4">出社日時</th>
                   <th class="py-2 pr-4">退社日時</th>
                   <th class="py-2 pr-4">出庫日時</th>
@@ -1774,6 +1831,14 @@ onMounted(() => {
                   </td>
                   <td class="py-2 pr-4">
                     {{ row.driverName1 ?? '-' }}
+                  </td>
+                  <td class="py-2 pr-4 whitespace-nowrap">
+                    <span
+                      v-if="secondDrivers[row.operationNo]"
+                      class="cursor-help underline decoration-dotted underline-offset-4"
+                      :title="twoManCrew(row, secondDrivers[row.operationNo]!)"
+                    >有</span>
+                    <span v-else-if="!(row.operationNo in secondDrivers)" class="text-gray-400">{{ secondDriverError ? '不明' : '…' }}</span>
                   </td>
                   <td class="py-2 pr-4">
                     {{ row.workStartDateTime ?? '-' }}

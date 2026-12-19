@@ -9,6 +9,7 @@ import {
   getExpenseForm,
   getReviseForm,
   getReviseFormPage,
+  getSecondDriver,
   getWorkForm,
   harvestDailyOperationReport,
   harvestDailyReport,
@@ -3524,6 +3525,39 @@ function reviseFormHtml(opts: {
     ${opts.regButton === false ? "" : '<input type="submit" id="btnReg" name="btnReg" value="登録" />'}
   </form></body></html>`;
 }
+
+describe("getSecondDriver", () => {
+  const page = (input: string, select = "", action = "") =>
+    html(`<html><body><form${action}>${input}${select}</form></body></html>`);
+  const input = (attrs: string) => `<input name="x" type="text" id="txtDriver2" ${attrs}/>`;
+  const select = (options: string) => `<select name="y" id="ddl2Man"><option value=""></option>${options}</select>`;
+  const get = (res: Response) => getSecondDriver(createCookieJar(), OPE_NO, START_OPE, sequenceFetch([res]));
+
+  it("2マン運行は 2 人目の CD と名前を返す", async () => {
+    const options = '<option value="0000001405">丙野　三郎</option><option selected="selected" value="0000001406">丁野 &amp; 四郎</option>';
+    expect(await get(page(input('value="1406"'), select(options)))).toEqual({ cd: "1406", name: "丁野 & 四郎" });
+  });
+
+  it("1 人乗務 (value が空 / 無い) は null", async () => {
+    expect(await get(page(input('value=""'), select("")))).toBeNull();
+    expect(await get(page(input(""), select("")))).toBeNull();
+  });
+
+  it("名前が選択肢から取れなくても CD は返す", async () => {
+    expect(await get(page(input('value="1406"')))).toEqual({ cd: "1406", name: null });
+    expect(await get(page(input('value="1406"'), select("")))).toEqual({ cd: "1406", name: null });
+    expect(await get(page(input('value="1406"'), select('<option selected="selected" value=""> </option>')))).toEqual({
+      cd: "1406",
+      name: null,
+    });
+  });
+
+  it("欄が無いページ・別の運行のページは 1 人乗務と扱わず失敗にする", async () => {
+    await expect(get(page(""))).rejects.toThrow(/txtDriver2/);
+    const other = ' action="./F-DES1040.aspx?OpeNo=9999999999999999999999"';
+    await expect(get(page(input('value="1406"'), "", other))).rejects.toThrow(/異なる運行/);
+  });
+});
 
 describe("getReviseForm", () => {
   it("parses driver / vehicle / branch and detects a filled form", async () => {
