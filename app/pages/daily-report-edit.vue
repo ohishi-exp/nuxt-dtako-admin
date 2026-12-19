@@ -1644,11 +1644,9 @@ async function fillSecondDrivers() {
 }
 watch([filteredRows, editModalOpen], fillSecondDrivers)
 
-/** 「2マン」のホバーに出す乗務員 2 人 (1 行に 1 人)。 */
-function twoManCrew(row: DailyReportRow, second: SecondDriver): string {
-  return [[row.driverCd1, row.driverName1], [second.cd, second.name]]
-    .map(crew => crew.filter(Boolean).join(' '))
-    .join('\n')
+/** 「2マン」のホバーに出す 2 人目の乗務員 (1 人目は左の列に出ている)。 */
+function secondDriverLabel(second: SecondDriver): string {
+  return [second.cd, second.name].filter(Boolean).join(' ')
 }
 
 /** 名指しの運行が一覧に出たか (検索が終わって 1 行も当たらなければ知らせる) */
@@ -1836,7 +1834,7 @@ onMounted(() => {
                     <span
                       v-if="secondDrivers[row.operationNo]"
                       class="cursor-help underline decoration-dotted underline-offset-4"
-                      :title="twoManCrew(row, secondDrivers[row.operationNo]!)"
+                      :title="secondDriverLabel(secondDrivers[row.operationNo]!)"
                     >有</span>
                     <span v-else-if="!(row.operationNo in secondDrivers)" class="text-gray-400">{{ secondDriverError ? '不明' : '…' }}</span>
                   </td>
