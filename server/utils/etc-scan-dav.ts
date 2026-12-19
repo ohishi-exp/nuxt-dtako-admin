@@ -12,6 +12,11 @@
  * 通ったら: `%PDF-` で始まらなければ 415 → scan を保存 → OCR → 行の作成。
  * OCR に失敗しても scan は残して 201 (複合機に再送させない。画面の「再 OCR」でやり直す)。
  *
+ * **明細書でない PDF** は、車両の手続きの書類として車両整備へ渡す (複合機の宛先を 1 つで済ませるため。
+ * ippoan/nuxt-vehicle-maintenance#16)。渡すのは auth-worker の RPC `importVehicleDocument` で、tenant は `issueTicket` の
+ * チケットから auth-worker が決める。渡せたら scan は残さない。渡せなければ scan を消して 503 (複合機に失敗が出るので送り直せる)。
+ * {@link MAX_STORE_BYTES} を超える PDF は D1 に置けないので先に OCR し、明細書でないと分かったものだけ渡す。
+ *
  * ★ **出典**: {@link isRelayed} / {@link hasAuthorization} / {@link looksLikeFile} / {@link propfindXml} /
  *   {@link planReply} / {@link readBodyLimited} は ohishi-exp/nuxt-leave の
  *   `server/utils/dav.ts` (origin/main) から写した汎用部分 (realm と上限だけ変えた)。leave の `sha256Hex` は
@@ -22,14 +27,17 @@
  * ログに Authorization・共有秘密・本文・カード番号は出さない (sha256 の先頭 12 桁・行数・status だけ)。
  */
 import type { D1DatabaseLite } from './kyuyo-master-db'
-import { insertScan, runOcr, shaPrefix, type AlcRedactRpc } from './etc-scan'
+import { NOT_STATEMENT, deleteFailedScan, extractRows, insertScan, runOcr, shaPrefix, type AlcRedactRpc } from './etc-scan'
 import { sha256Hex } from './profit-r2-io'
 
+/** PUT の本文の上限 (車両整備の取り込みの上限 20MB に、multipart の分の余裕を見た値)。超えたら読まずに 413。 */
+export const MAX_PUT_BYTES = 19 * 1024 * 1024
+
 /**
- * PUT の本文の上限。D1 の行上限 (2MB) に PDF を BLOB で入れるため 1.5MB で切る
- * (front には書き込める R2 が無い。`DTAKO_R2` は read-only)。超えたら保存せず 413。
+ * 明細書の PDF の上限。D1 の行上限 (2MB) に BLOB で入れるため 1.5MB で切る
+ * (front には書き込める R2 が無い。`DTAKO_R2` は read-only)。超えた明細書は保存せず 413。
  */
-export const MAX_PUT_BYTES = 1.5 * 1024 * 1024
+export const MAX_STORE_BYTES = 1.5 * 1024 * 1024
 
 /** auth-worker の RPC に渡す用途 */
 export const PURPOSE = 'etc-scan'
@@ -55,6 +63,9 @@ export type DavKind =
   | 'duplicate'
   | 'stored'
   | 'stored_ocr_failed'
+  | 'forwarded'
+  | 'forward_failed'
+  | 'ocr_failed'
   | 'upstream_error'
   | 'propfind'
   | 'mkcol'
@@ -80,9 +91,15 @@ export interface MachineCredentialRpc {
   issueTicket(authorization: string, purpose: string, sha256: string): Promise<IssuedTicket | null>
 }
 
+/** auth-worker の VehicleDocumentEntrypoint (service binding VEHICLE_DOCS) */
+export interface VehicleDocumentRpc {
+  importVehicleDocument(ticket: string, filename: string, pdf: ArrayBuffer): Promise<{ status: number }>
+}
+
 export interface EtcScanDeps {
   mcred: MachineCredentialRpc
   redact: AlcRedactRpc
+  vehicles: VehicleDocumentRpc
   db: D1DatabaseLite
   now: () => string
 }
@@ -120,6 +137,17 @@ export function looksLikeFile(path: string): boolean {
   // 最後の `/` より後ろ (leave の `split('/').pop() ?? ''` は pop が必ず値を返すので `??` が死に分岐だった)
   const last = path.replace(/\/+$/, '').replace(/^.*\//, '')
   return /\.[A-Za-z0-9]+$/.test(last)
+}
+
+/** 送られてきた path の末尾の名前 (percent-encoding が壊れていればそのまま) */
+export function fileNameOf(path: string): string {
+  const last = path.replace(/^.*\//, '')
+  try {
+    return decodeURIComponent(last)
+  }
+  catch {
+    return last
+  }
 }
 
 function escapeXml(s: string): string {
@@ -210,11 +238,12 @@ export function isPdf(bytes: Uint8Array): boolean {
 
 /**
  * PUT の処理 (中継の印は呼び手が確かめ済み)。`body` は {@link readBodyLimited} の結果 (null = 上限超え)。
- * 0 バイト (複合機が最初に送る空ファイル) は保存せず 201、RPC も呼ばない。
+ * 0 バイト (複合機が最初に送る空ファイル) は保存せず 201、RPC も呼ばない。`path` は車両整備へ渡すときのファイル名に使う。
  */
 export async function handlePut(
   authorization: string | null | undefined,
   body: Uint8Array<ArrayBuffer> | null,
+  path: string,
   deps: EtcScanDeps,
 ): Promise<DavOutcome> {
   if (!hasAuthorization(authorization)) return unauthorized()
@@ -228,12 +257,35 @@ export async function handlePut(
     if (!issued) return { ...unauthorized(), kind: 'rejected', log: { sha: shaPrefix(sha) } }
     if (!isPdf(body)) return { kind: 'not_pdf', reply: { status: 415, headers: {} }, log: { sha: shaPrefix(sha) } }
 
+    const forward = async (): Promise<DavOutcome> => {
+      const { status } = await deps.vehicles.importVehicleDocument(issued.ticket, fileNameOf(path), body.buffer)
+      // 409 = 同じ PDF が取り込み済み
+      return status === 201 || status === 409
+        ? { kind: 'forwarded', reply: { status: 201, headers: {} }, log: { sha: shaPrefix(sha), detail: `HTTP ${status}` } }
+        : { kind: 'forward_failed', reply: { status: 503, headers: {} }, log: { sha: shaPrefix(sha), detail: `HTTP ${status}` } }
+    }
+
+    if (body.byteLength > MAX_STORE_BYTES) {
+      const read = await extractRows(deps.redact, body)
+      if (read.ok) return { kind: 'too_large', reply: { status: 413, headers: {} }, log: { sha: shaPrefix(sha) } }
+      if (read.error === NOT_STATEMENT) return await forward()
+      return { kind: 'ocr_failed', reply: { status: 503, headers: {} }, log: { sha: shaPrefix(sha), detail: read.error } }
+    }
+
     const now = deps.now()
     const fresh = await insertScan(deps.db, { sha256: sha, pdf: body, tenantId: issued.tenantId, receivedAt: now })
     if (!fresh) return { kind: 'duplicate', reply: { status: 201, headers: {} }, log: { sha: shaPrefix(sha) } }
 
     const ocr = await runOcr(deps.db, deps.redact, sha, body, now)
     if (!ocr.ok) {
+      if (ocr.error === NOT_STATEMENT) {
+        try {
+          return await forward()
+        }
+        finally {
+          await deleteFailedScan(deps.db, sha)
+        }
+      }
       return { kind: 'stored_ocr_failed', reply: { status: 201, headers: {} }, log: { sha: shaPrefix(sha), detail: ocr.error } }
     }
     return { kind: 'stored', reply: { status: 201, headers: {} }, log: { sha: shaPrefix(sha), rows: ocr.rowCount } }

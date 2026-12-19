@@ -53,11 +53,13 @@ let db: EtcScanD1
 const issueTicket = vi.fn()
 const extractEtcCard = vi.fn()
 const relayFetch = vi.fn()
+const importVehicleDocument = vi.fn()
 
 function env(extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     INTERNAL_SHARED_SECRET: SECRET,
     AUTH_MCRED: { issueTicket },
+    VEHICLE_DOCS: { importVehicleDocument },
     ALC_REDACT: { extractEtcCard },
     DTAKO_DB: db,
     SCRAPER_RELAY: { fetch: relayFetch },
@@ -132,6 +134,15 @@ describe('/dav/**', () => {
     await call(davHandler, e)
     expect(e.res.status).toBe(401)
     expect(db.rows('SELECT sha256 FROM etc_card_scans')).toEqual([])
+  })
+
+  it('明細書でない PDF は path の名前で車両整備へ渡す', async () => {
+    extractEtcCard.mockResolvedValueOnce(redactResult({ rows: [], total: null }))
+    importVehicleDocument.mockResolvedValueOnce({ status: 201 })
+    const e = event({ method: 'PUT', req: put({ 'authorization': 'Basic x', 'x-internal-shared-secret': SECRET }) })
+    await call(davHandler, e)
+    expect(e.res.status).toBe(201)
+    expect(importVehicleDocument.mock.calls[0]![1]).toBe('x.pdf')
   })
 
   it('binding が欠けていれば 503 (本文は読まない)', async () => {
