@@ -546,6 +546,7 @@ import {
   downloadOperationCsvZip,
   getExpenseForm,
   getReviseFormPage,
+  getSecondDriver,
   getWorkForm,
   releaseLoadedOperation,
   harvestDailyReport,
@@ -5526,6 +5527,9 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
     if (url.pathname === "/daily-report-api/work/recalculate" && request.method === "POST") {
       return this.handleReportWorkRecalculate(record!, request);
+    }
+    if (url.pathname === "/daily-report-api/second-driver" && request.method === "GET") {
+      return this.handleReportSecondDriver(record!, url);
     }
     if (url.pathname === "/daily-report-api/revise" && request.method === "GET") {
       return this.handleReportReviseForm(record!, url);
@@ -13121,6 +13125,16 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       );
       return result;
     });
+  }
+
+  /** GET /daily-report-api/second-driver?opeNo=&startOpe= — 2マン運行の 2 人目
+   * (`{ second: { cd, name } | null }`、1 人乗務は null)。読むだけ。 */
+  private handleReportSecondDriver(record: TheearthSessionRecord, url: URL): Promise<Response> {
+    const opeNo = url.searchParams.get("opeNo") ?? "";
+    const startOpe = url.searchParams.get("startOpe") ?? "";
+    return this.callReportAction(record, "2 人目の乗務員の取得", async (jar) => ({
+      second: await getSecondDriver(jar, opeNo, startOpe),
+    }));
   }
 
   /** GET /daily-report-api/revise?opeNo=&startOpe= — F-DES1011 乗務員CD 等の現在値

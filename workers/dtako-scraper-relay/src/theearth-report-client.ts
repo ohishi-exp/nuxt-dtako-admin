@@ -2709,6 +2709,48 @@ export async function recalculateWorkUnattended(
 }
 
 // ---------------------------------------------------------------------------
+// F-DES1040 [交代データ修正] — 2マン運行の 2 人目の乗務員 (読むだけ)
+// ---------------------------------------------------------------------------
+
+const MULTI_MAN_EDIT_PATH = "/F-DES1040[MultiManEditDetail].aspx";
+
+export interface SecondDriver {
+  cd: string;
+  /** 乗務員の選択肢 (`ddl2Man`) で選ばれている名前。選択肢に居なければ null。 */
+  name: string | null;
+}
+
+/** GET F-DES1040 — 2マン運行の 2 人目の乗務員。1 人乗務なら null。
+ *
+ * 一覧 (F-DES1010) には 1 人目しか無く、CD と名前の両方を編集ロックを取らずに読めるのが
+ * この画面 (2026-12-19 実機確認、1 運行 約 0.1 秒)。`btnReg` (登録 + 再集計) は送らない。 */
+export async function getSecondDriver(
+  jar: CookieJar,
+  opeNo: string,
+  startOpe: string,
+  fetchImpl: FetchLike = fetch,
+  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+): Promise<SecondDriver | null> {
+  validateOpeNo(opeNo);
+  validateStartOpe(startOpe);
+  const url = `${BASE_URL}${MULTI_MAN_EDIT_PATH}?OpeNo=${opeNo}&StartOpe=${startOpe.replace(/ /g, "%20")}`;
+  const html = await fetchEditPageHtml(jar, url, "交代データ修正ページ", fetchImpl, timeoutMs);
+  assertEditPageMatchesOperation(html, opeNo, "交代データ修正ページ");
+  const input = html.match(/<input\b[^>]*\bid=["'](?:\w+_)?txtDriver2["'][^>]*>/i)?.[0];
+  if (!input) {
+    // 黙って「1 人乗務」にしない
+    throw new TheearthClientError(
+      "2 人目の乗務員 (txtDriver2) が見つかりません — theearth-np のページ仕様変更の可能性があります",
+    );
+  }
+  const cd = input.match(/\bvalue=["']([^"']*)["']/i)?.[1].trim();
+  if (!cd) return null;
+  const options = html.match(/<select\b[^>]*\bid=["'](?:\w+_)?ddl2Man["'][^>]*>([\s\S]*?)<\/select>/i)?.[1];
+  const name = options?.match(/<option\b[^>]*\bselected\b[^>]*>([^<]*)/i)?.[1];
+  return { cd, name: name ? decodeHtmlEntities(name).trim() || null : null };
+}
+
+// ---------------------------------------------------------------------------
 // F-DES1011 [運行データ修正] — 乗務員変更 + 登録 (Refs #171)
 // ---------------------------------------------------------------------------
 
