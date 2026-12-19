@@ -18,12 +18,14 @@ import {
   readBodyLimited,
   type DavOutcome,
   type MachineCredentialRpc,
+  type VehicleDocumentRpc,
 } from '../../utils/etc-scan-dav'
 
 interface DavEnv {
   INTERNAL_SHARED_SECRET?: unknown
   AUTH_MCRED?: MachineCredentialRpc
   ALC_REDACT?: AlcRedactRpc
+  VEHICLE_DOCS?: VehicleDocumentRpc
   DTAKO_DB?: D1DatabaseLite
 }
 
@@ -40,16 +42,17 @@ export default defineEventHandler(async (event) => {
   }
   // PUT は認証が付いているときだけ本文を読む (無ければ planReply が 401 を返す)
   else if (event.method.toUpperCase() === 'PUT' && hasAuthorization(authorization)) {
-    if (!env.AUTH_MCRED || !env.ALC_REDACT || !env.DTAKO_DB) {
+    if (!env.AUTH_MCRED || !env.ALC_REDACT || !env.VEHICLE_DOCS || !env.DTAKO_DB) {
       await req.body?.cancel()
-      outcome = { kind: 'upstream_error', reply: { status: 503, headers: {} }, log: { detail: 'binding missing (AUTH_MCRED / ALC_REDACT / DTAKO_DB)' } }
+      outcome = { kind: 'upstream_error', reply: { status: 503, headers: {} }, log: { detail: 'binding missing (AUTH_MCRED / ALC_REDACT / VEHICLE_DOCS / DTAKO_DB)' } }
     }
     else {
       const body = await readBodyLimited(req.body, req.headers.get('content-length'))
       bodyBytes = body?.byteLength ?? Number(req.headers.get('content-length') ?? 0)
-      outcome = await handlePut(authorization, body, {
+      outcome = await handlePut(authorization, body, getRequestURL(event).pathname, {
         mcred: env.AUTH_MCRED,
         redact: env.ALC_REDACT,
+        vehicles: env.VEHICLE_DOCS,
         db: env.DTAKO_DB,
         now: () => new Date().toISOString(),
       })

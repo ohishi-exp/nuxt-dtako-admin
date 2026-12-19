@@ -4,6 +4,7 @@ const { requireAuthMock } = vi.hoisted(() => ({ requireAuthMock: vi.fn() }))
 vi.mock('@ippoan/auth-client/server', () => ({ requireAuth: requireAuthMock }))
 
 import {
+  NOT_STATEMENT,
   blobToBytes,
   etcCardsContext,
   getRegistration,
@@ -76,6 +77,10 @@ describe('parseExtractResult', () => {
     expect(parseExtractResult(redactResult({ error: 'gemini_failed', detail: '0000000000000010' }, 502)))
       .toEqual({ ok: false, error: 'HTTP 502 gemini_failed' })
     expect(parseExtractResult(redactResult('not json', 503))).toEqual({ ok: false, error: 'HTTP 503' })
+  })
+  it('行が空で合計も null なら明細書でない。合計が読めていれば明細書 (0 行)', () => {
+    expect(parseExtractResult(redactResult({ rows: [], total: null }))).toEqual({ ok: false, error: NOT_STATEMENT })
+    expect(parseExtractResult(redactResult({ rows: [], total: 2 }))).toEqual({ ok: true, rows: [] })
   })
   it('JSON でない・rows が配列でない 2xx は invalid_response', () => {
     expect(parseExtractResult(redactResult('not json'))).toEqual({ ok: false, error: 'invalid_response' })

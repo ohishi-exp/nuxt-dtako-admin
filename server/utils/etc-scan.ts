@@ -46,8 +46,11 @@ export type ExtractOutcome =
   | { ok: true, rows: EtcCardFields[] }
   | { ok: false, error: string }
 
+/** 明細書でない PDF だったときの失敗の理由 (画面の「再 OCR」にもこの文が出る)。受け口は車両の書類として車両整備へ渡す */
+export const NOT_STATEMENT = '明細書ではありません。車両の書類なら、車両整備の「PDF 取り込み」から入れてください'
+
 /**
- * `extractEtcCard` の結果を行にする。非 2xx・JSON でない・`rows` が配列でない → 失敗 (理由の短い文字列)。
+ * `extractEtcCard` の結果を行にする。明細書でない PDF を alc-redact は「行が空・合計が null」で返すので {@link NOT_STATEMENT}。非 2xx・JSON でない・`rows` が配列でない → 失敗 (理由の短い文字列)。
  * 各行は {@link normalizeFields} を通し、4 項目とも空の行は落とす。
  * 失敗の理由に本文を入れない (番号が混ざりうる)。alc-redact の `error` コードだけは拾う。
  */
@@ -65,6 +68,7 @@ export function parseExtractResult(res: AlcRedactResult): ExtractOutcome {
   }
   const rows = (data as { rows?: unknown } | null)?.rows
   if (!Array.isArray(rows)) return { ok: false, error: 'invalid_response' }
+  if (rows.length === 0 && (data as { total?: unknown }).total === null) return { ok: false, error: NOT_STATEMENT }
   return { ok: true, rows: rows.map(normalizeFields).filter(f => !isEmptyFields(f)) }
 }
 
@@ -101,9 +105,24 @@ export async function insertScan(db: D1DatabaseLite, scan: NewScan): Promise<boo
   return changes(res) > 0
 }
 
+/** 車両整備へ渡し終えた (または渡せなかった) scan を消す。行を作っていないもの (OCR が成功していない) だけ */
+export async function deleteFailedScan(db: D1DatabaseLite, sha256: string): Promise<void> {
+  await db.prepare(`DELETE FROM etc_card_scans WHERE sha256 = ? AND ocr_status = 'failed'`).bind(sha256).run()
+}
+
 export type OcrOutcome =
   | { ok: true, rowCount: number, inserted: number }
   | { ok: false, error: string }
+
+/** PDF を OCR する。RPC の例外も失敗として返す */
+export async function extractRows(redact: AlcRedactRpc, pdf: Uint8Array<ArrayBuffer>): Promise<ExtractOutcome> {
+  try {
+    return parseExtractResult(await redact.extractEtcCard(pdf.buffer))
+  }
+  catch (e) {
+    return { ok: false, error: `rpc_error ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}` }
+  }
+}
 
 /**
  * OCR して行を作り、scan の `ocr_status` を書き換える。
@@ -117,13 +136,7 @@ export async function runOcr(
   pdf: Uint8Array<ArrayBuffer>,
   now: string,
 ): Promise<OcrOutcome> {
-  let outcome: ExtractOutcome
-  try {
-    outcome = parseExtractResult(await redact.extractEtcCard(pdf.buffer))
-  }
-  catch (e) {
-    outcome = { ok: false, error: `rpc_error ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}` }
-  }
+  const outcome = await extractRows(redact, pdf)
   if (!outcome.ok) {
     await db
       .prepare(`UPDATE etc_card_scans SET ocr_status = 'failed', ocr_error = ? WHERE sha256 = ?`)
