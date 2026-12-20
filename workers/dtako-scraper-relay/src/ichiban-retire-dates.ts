@@ -13,7 +13,9 @@
  *   theearth の氏名には「(2023.2.27退職)」が付くことがあるので完全一致にはしない。
  *
  * 同じ口の 部門C も、部門ﾏｽﾀ (`GET /api/sales/departments`) の名前にして `department` として載せる
- * (alc の乗務員一覧を営業所で絞るため)。突き合わせと「知らなければキーごと付けない」は退職日と同じ。
+ * (alc の乗務員一覧を営業所で絞るため)。
+ * 部門C そのものも `department_code` として載せる (営業所の略称を、変わりうる名前でなくコードで結ぶため)。
+ * 突き合わせと「知らなければキーごと付けない」は退職日と同じ。
  */
 import type { EmployeeUpsertItem } from "./theearth-driver-master-client";
 
@@ -83,9 +85,13 @@ export function withDepartments(employees: IchibanEmployee[], names: Map<string,
   return employees.map((e) => ({ ...e, department: names.get((e.dept_code ?? "").trim()) ?? null }));
 }
 
-/** 部門名を知っているときだけ `department` のキーを作る。 */
-function departmentOf(e: IchibanEmployee): { department?: string | null } {
-  return e.department === undefined ? {} : { department: e.department };
+/**
+ * 部門の一覧が読めたときだけ `department` と `department_code` のキーを作る。
+ * 部門ﾏｽﾀに名前が無い部門でもコードは送る (空だけ null)。
+ */
+function departmentOf(e: IchibanEmployee): { department?: string | null; department_code?: string | null } {
+  if (e.department === undefined) return {};
+  return { department: e.department, department_code: (e.dept_code ?? "").trim() || null };
 }
 
 /** 空白 (全角も) を除く。 */
@@ -121,6 +127,7 @@ export interface RetireDateOnlyItem {
   name: string;
   retire_date: string | null;
   department?: string | null;
+  department_code?: string | null;
 }
 
 /** 1 回で送れる `retire_dates` の上限 (people-worker の MAX_RETIRE_DATES と同じ) */

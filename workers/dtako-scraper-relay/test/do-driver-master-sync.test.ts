@@ -677,11 +677,12 @@ describe('一番星の退職日 (ICHIBAN_DB が在る本番だけ)', () => {
     }
 
     const ok = await send(Response.json({ data: [{ department_code: '010', department_name: '本社' }] }))
-    expect(ok).toMatchObject({ retire_date: null, department: '本社' })
+    expect(ok).toMatchObject({ retire_date: null, department: '本社', department_code: '010' })
 
     const failed = await send(new Response('down', { status: 503 }))
     expect(failed.retire_date).toBeNull()
     expect('department' in failed).toBe(false)
+    expect('department_code' in failed).toBe(false)
     expect(warn.mock.calls.some(([line]) => String(line).includes('departments_failed'))).toBe(true)
     warn.mockRestore()
   })
