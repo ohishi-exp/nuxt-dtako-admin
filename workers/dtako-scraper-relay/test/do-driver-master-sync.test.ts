@@ -663,6 +663,29 @@ describe('一番星の退職日 (ICHIBAN_DB が在る本番だけ)', () => {
     })
   })
 
+  it('★ 部門名も載せる。部門の一覧だけ読めなければ department を付けずに退職日は送る', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const employees = { data: [{ employee_code: '1009', employee_name: '丁野一郎', retire_date: null, dept_code: '010' }] }
+    const ichiban = (departments: Response) => ({
+      fetch: async (req: Request) => (req.url.endsWith('/api/sales/departments') ? departments : Response.json(employees)),
+    })
+    const send = async (departments: Response) => {
+      stubTheearth()
+      const { calls, run } = makeDO({ status: 200, body: '{"created":0,"updated":1,"skipped":[]}' }, ichiban(departments))
+      await run(ACCOUNT)
+      return (JSON.parse(calls[0]!.body!) as { items: Array<Record<string, unknown>> }).items[0]!
+    }
+
+    const ok = await send(Response.json({ data: [{ department_code: '010', department_name: '本社' }] }))
+    expect(ok).toMatchObject({ retire_date: null, department: '本社' })
+
+    const failed = await send(new Response('down', { status: 503 }))
+    expect(failed.retire_date).toBeNull()
+    expect('department' in failed).toBe(false)
+    expect(warn.mock.calls.some(([line]) => String(line).includes('departments_failed'))).toBe(true)
+    warn.mockRestore()
+  })
+
   it('★ 一番星が読めなくても同期は止めず、retire_date を付けずに送って理由を応答に載せる', async () => {
     stubTheearth()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})

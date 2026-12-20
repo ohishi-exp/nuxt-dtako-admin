@@ -11,6 +11,9 @@
  * - 社員番号だけでなく**氏名も確かめる** (空白を除いた theearth の氏名が、一番星の氏名で始まるとき
  *   だけ)。一番星はグループの会社をまとめて持つので、別の会社の同じ番号の人に当てないため。
  *   theearth の氏名には「(2023.2.27退職)」が付くことがあるので完全一致にはしない。
+ *
+ * 同じ口の 部門C も、部門ﾏｽﾀ (`GET /api/sales/departments`) の名前にして `department` として載せる
+ * (alc の乗務員一覧を営業所で絞るため)。突き合わせと「知らなければキーごと付けない」は退職日と同じ。
  */
 import type { EmployeeUpsertItem } from "./theearth-driver-master-client";
 
@@ -20,6 +23,10 @@ export interface IchibanEmployee {
   employee_name: string | null;
   /** `YYYY-MM-DD`。在籍は null。 */
   retire_date: string | null;
+  /** 部門C */
+  dept_code?: string | null;
+  /** 部門名 (`withDepartments` が付ける)。null は部門が無い・部門ﾏｽﾀに名前が無い。キーが無ければ「知らない」 */
+  department?: string | null;
 }
 
 export interface IchibanFetcher {
@@ -38,6 +45,7 @@ export interface RetireDateAttachResult {
 }
 
 const EMPLOYEES_URL = "https://ichiban/api/leave/employees";
+const DEPARTMENTS_URL = "https://ichiban/api/sales/departments";
 
 /** 一番星の社員の一覧を取る。失敗は投げる (呼び手が同期を止めずに記録する)。 */
 export async function fetchIchibanEmployees(binding: IchibanFetcher): Promise<IchibanEmployee[]> {
@@ -54,12 +62,38 @@ export async function fetchIchibanEmployees(binding: IchibanFetcher): Promise<Ic
   );
 }
 
+/** 部門C → 部門名 (名前の無い部門は入れない)。失敗と 0 件は投げる (空の表で全員の部門を消さないため)。 */
+export async function fetchIchibanDepartments(binding: IchibanFetcher): Promise<Map<string, string>> {
+  const res = await binding.fetch(new Request(DEPARTMENTS_URL));
+  if (!res.ok) {
+    throw new Error(`一番星の部門の一覧が HTTP ${res.status} を返しました`);
+  }
+  const body = (await res.json()) as { data?: unknown };
+  const names = new Map<string, string>();
+  for (const r of Array.isArray(body.data) ? body.data : []) {
+    const { department_code: code, department_name: name } = (r ?? {}) as Record<string, unknown>;
+    if (typeof code === "string" && typeof name === "string" && name.trim()) names.set(code.trim(), name.trim());
+  }
+  if (names.size === 0) throw new Error("一番星の部門の一覧が空です");
+  return names;
+}
+
+/** 社員に部門名を付ける (元の配列は変えない)。 */
+export function withDepartments(employees: IchibanEmployee[], names: Map<string, string>): IchibanEmployee[] {
+  return employees.map((e) => ({ ...e, department: names.get((e.dept_code ?? "").trim()) ?? null }));
+}
+
+/** 部門名を知っているときだけ `department` のキーを作る。 */
+function departmentOf(e: IchibanEmployee): { department?: string | null } {
+  return e.department === undefined ? {} : { department: e.department };
+}
+
 /** 空白 (全角も) を除く。 */
 function squash(name: string): string {
   return name.replace(/[\s　]/g, "");
 }
 
-/** item に一番星の退職日を付ける (元の配列は変えない)。 */
+/** item に一番星の退職日 (と部門名) を付ける (元の配列は変えない)。 */
 export function attachRetireDates(items: EmployeeUpsertItem[], ichiban: IchibanEmployee[]): RetireDateAttachResult {
   const byCode = new Map(ichiban.map((e) => [e.employee_code.trim(), e]));
   let matched = 0;
@@ -75,7 +109,7 @@ export function attachRetireDates(items: EmployeeUpsertItem[], ichiban: IchibanE
     }
     matched += 1;
     if (found.retire_date) retired += 1;
-    return { ...item, retire_date: found.retire_date };
+    return { ...item, retire_date: found.retire_date, ...departmentOf(found) };
   });
   return { items: out, matched, retired, name_mismatch: nameMismatch };
 }
@@ -86,6 +120,7 @@ export interface RetireDateOnlyItem {
   /** 空白を除いた一番星の氏名 (alc は空白を除いた氏名がこれで始まる社員にだけ書く) */
   name: string;
   retire_date: string | null;
+  department?: string | null;
 }
 
 /** 1 回で送れる `retire_dates` の上限 (people-worker の MAX_RETIRE_DATES と同じ) */
@@ -104,7 +139,7 @@ export function retireDatesOutsideItems(items: EmployeeUpsertItem[], ichiban: Ic
     const code = e.employee_code.trim();
     const name = squash(e.employee_name ?? "");
     if (!code || !name || inItems.has(code)) continue;
-    out.push({ code, name, retire_date: e.retire_date });
+    out.push({ code, name, retire_date: e.retire_date, ...departmentOf(e) });
   }
   return out;
 }
