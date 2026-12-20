@@ -126,6 +126,8 @@ export interface EmployeeUpsertItem {
   retire_date?: string | null;
   /** 所属の部門名 (一番星の 部門C の名前)。付け方は `retire_date` と同じ */
   department?: string | null;
+  /** 一番星の 部門C。付け方は `department` と同じ */
+  department_code?: string | null;
 }
 
 /** `parseDriverMasterPage` の戻り。 */

@@ -112,20 +112,26 @@ describe("部門名", () => {
     );
   });
 
-  it("★ 部門名を items と retire_dates の両方に載せ、名前の無い部門・部門C の無い社員は null にする", () => {
+  it("★ 部門名と部門C を items と retire_dates の両方に載せる。名前の無い部門は名前だけ null、部門C の無い社員は両方 null", () => {
     const rows = withDepartments(
       [
-        { employee_code: "1001", employee_name: "試験 一郎", retire_date: null, dept_code: "010" },
+        { employee_code: "1001", employee_name: "試験 一郎", retire_date: null, dept_code: " 010 " },
         { employee_code: "1002", employee_name: "試験 二郎", retire_date: null, dept_code: "000" },
         { employee_code: "1003", employee_name: "試験 三郎", retire_date: null },
+        { employee_code: "1004", employee_name: "試験 四郎", retire_date: null, dept_code: " " },
       ],
       NAMES,
     );
     const items = [item("1001", "試験 一郎")];
-    expect(attachRetireDates(items, rows).items[0]).toMatchObject({ retire_date: null, department: "本社" });
+    expect(attachRetireDates(items, rows).items[0]).toMatchObject({
+      retire_date: null,
+      department: "本社",
+      department_code: "010",
+    });
     expect(retireDatesOutsideItems(items, rows)).toEqual([
-      { code: "1002", name: "試験二郎", retire_date: null, department: null },
-      { code: "1003", name: "試験三郎", retire_date: null, department: null },
+      { code: "1002", name: "試験二郎", retire_date: null, department: null, department_code: "000" },
+      { code: "1003", name: "試験三郎", retire_date: null, department: null, department_code: null },
+      { code: "1004", name: "試験四郎", retire_date: null, department: null, department_code: null },
     ]);
   });
 });
