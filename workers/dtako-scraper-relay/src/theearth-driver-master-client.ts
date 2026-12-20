@@ -124,6 +124,8 @@ export interface EmployeeUpsertItem {
   /** 退職日 `YYYY-MM-DD` (在籍は null)。一番星で見つかった社員にだけ付ける (`attachRetireDates`)。
    * **付けない = alc はその社員の退職日を触らない** */
   retire_date?: string | null;
+  /** 所属の部門名 (一番星の 部門C の名前)。付け方は `retire_date` と同じ */
+  department?: string | null;
 }
 
 /** `parseDriverMasterPage` の戻り。 */

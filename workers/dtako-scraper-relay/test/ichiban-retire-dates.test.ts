@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   attachRetireDates,
+  fetchIchibanDepartments,
   fetchIchibanEmployees,
   readRetireDatesUpdated,
   retireDatesOutsideItems,
+  withDepartments,
   type IchibanEmployee,
 } from "../src/ichiban-retire-dates";
 import type { EmployeeUpsertItem } from "../src/theearth-driver-master-client";
@@ -77,6 +79,53 @@ describe("retireDatesOutsideItems", () => {
     expect(retireDatesOutsideItems([item("1001", "試験 一郎")], rows)).toEqual([
       { code: "1002", name: "試験二郎", retire_date: "2023-02-27" },
       { code: "1003", name: "別人三郎", retire_date: "2020-01-31" },
+    ]);
+  });
+});
+
+describe("部門名", () => {
+  const binding = (res: Response) => ({ fetch: vi.fn(async (_req: Request) => res) });
+  const NAMES = new Map([["010", "本社"]]);
+
+  it("GET /api/sales/departments から 部門C → 部門名 を作る (名前の無い部門・形の違う行は捨てる)", async () => {
+    const b = binding(
+      Response.json({
+        data: [
+          { department_code: " 010 ", department_name: "本社 " },
+          { department_code: "001", department_name: "" },
+          { department_code: 2, department_name: "数" },
+          { department_code: "003", department_name: null },
+          null,
+        ],
+      }),
+    );
+    await expect(fetchIchibanDepartments(b)).resolves.toEqual(NAMES);
+    expect(new URL((b.fetch.mock.calls[0]![0] as Request).url).pathname).toBe("/api/sales/departments");
+  });
+
+  it("★ HTTP の失敗と 0 件は投げる (空の表で全員の部門を消さない)", async () => {
+    await expect(fetchIchibanDepartments(binding(new Response("x", { status: 503 })))).rejects.toThrow(
+      "一番星の部門の一覧が HTTP 503 を返しました",
+    );
+    await expect(fetchIchibanDepartments(binding(Response.json({ data: {} })))).rejects.toThrow(
+      "一番星の部門の一覧が空です",
+    );
+  });
+
+  it("★ 部門名を items と retire_dates の両方に載せ、名前の無い部門・部門C の無い社員は null にする", () => {
+    const rows = withDepartments(
+      [
+        { employee_code: "1001", employee_name: "試験 一郎", retire_date: null, dept_code: "010" },
+        { employee_code: "1002", employee_name: "試験 二郎", retire_date: null, dept_code: "000" },
+        { employee_code: "1003", employee_name: "試験 三郎", retire_date: null },
+      ],
+      NAMES,
+    );
+    const items = [item("1001", "試験 一郎")];
+    expect(attachRetireDates(items, rows).items[0]).toMatchObject({ retire_date: null, department: "本社" });
+    expect(retireDatesOutsideItems(items, rows)).toEqual([
+      { code: "1002", name: "試験二郎", retire_date: null, department: null },
+      { code: "1003", name: "試験三郎", retire_date: null, department: null },
     ]);
   });
 });

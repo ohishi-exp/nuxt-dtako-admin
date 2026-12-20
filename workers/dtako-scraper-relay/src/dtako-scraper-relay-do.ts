@@ -145,10 +145,12 @@ import {
 } from "./license-expiry-mail";
 import {
   attachRetireDates,
+  fetchIchibanDepartments,
   fetchIchibanEmployees,
   MAX_RETIRE_DATE_ONLY_ITEMS,
   readRetireDatesUpdated,
   retireDatesOutsideItems,
+  withDepartments,
   type RetireDateOnlyItem,
 } from "./ichiban-retire-dates";
 import type { DriverMasterUpsertResult } from "./theearth-driver-master-client";
@@ -7804,7 +7806,15 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       // 退職日を付けない item は alc が退職日を触らないので、前回までの値が残るだけ。
       if (this.env.ICHIBAN_DB) {
         try {
-          const ichiban = await fetchIchibanEmployees(this.env.ICHIBAN_DB);
+          let ichiban = await fetchIchibanEmployees(this.env.ICHIBAN_DB);
+          // 部門名が取れなくても退職日は送る (部門を付けない社員は alc が今の部門を保つ)
+          try {
+            ichiban = withDepartments(ichiban, await fetchIchibanDepartments(this.env.ICHIBAN_DB));
+          } catch (err) {
+            console.warn(
+              JSON.stringify({ ...base, driver_master_sync: "departments_failed", error: describeUnknownError(err) }),
+            );
+          }
           const attached = attachRetireDates(items, ichiban);
           items = attached.items;
           const allOutside = retireDatesOutsideItems(items, ichiban);
