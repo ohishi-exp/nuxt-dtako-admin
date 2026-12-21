@@ -298,6 +298,7 @@ import {
   getDvrMasters,
   getDvrNotifications,
   getVehicleLogTrack,
+  getVehicleLogTrackRaw,
   getVehicleStates,
   getVehicleStatesRaw,
   mapVehicleStateRow,
@@ -331,6 +332,12 @@ import {
   VEHICLE_STATE_ALL_BRANCHES,
   type DtakoLogsBulkOutcome,
 } from "./vehicle-state-ingest";
+// 1 台の 1 日分の動態を履歴から取り直して dtako_logs に足す口 (Refs ippoan/alc-app#1214)。
+import {
+  parseVehicleNo,
+  runVehicleLogBackfill,
+  type VehicleLogBackfillLastRun,
+} from "./vehicle-log-backfill";
 // theearth ログインセッション (dvr-api / daily-report-api 共通、Refs #233):
 // routing 解決・レコード検証・token 生成 / Bearer token 抽出は theearth-session.ts
 // が唯一の実装元 (かつての dvr-session.ts / report-session.ts ラッパーは統合済み)。
@@ -795,6 +802,8 @@ const PRINT_DOCS_LAST_RUN_KEY = "print_docs_last_run";
 const ALC_UPLOAD_RECENT_MEMO_KEY = "alc_upload_recent_done";
 /** 同じ口の直近 1 回の結末 (`print_docs_last_run` と同じ流儀で 1 件だけ)。 */
 const ALC_UPLOAD_RECENT_LAST_RUN_KEY = "alc_upload_recent_last_run";
+/** 1 台の 1 日分の動態を取り直す口 (Refs ippoan/alc-app#1214) の直近 1 回の結末 (1 件だけ)。 */
+const VEHICLE_LOG_BACKFILL_LAST_RUN_KEY = "vehicle_log_backfill_last_run";
 
 /** 直近 1 回の DVR 取り込み cron の結末を置く DO storage のキー。
  * `driver_master_last_run` と同じ流儀で**1 件だけ**持つ (Refs #1094 の設計注意 8)。 */
@@ -1480,6 +1489,15 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
     if (url.pathname === "/cron/dtako/alc-upload-recent/last" && request.method === "GET") {
       const last = await this.ctx.storage.get<AlcUploadRecentLastRun>(ALC_UPLOAD_RECENT_LAST_RUN_KEY);
+      return Response.json({ last: last ?? null });
+    }
+    // 1 台の 1 日分の動態を履歴から取り直し、dtako_logs に無い時刻だけ足す (点呼簿、Refs ippoan/alc-app#1214)。
+    // キューに積んで**すぐ 202**。認証は index.ts の /kintai-relay/vehicle-log-backfill 側 (X-Alc-Proxy-Secret)。
+    if (url.pathname === "/cron/vehicle-log-backfill" && request.method === "POST") {
+      return this.handleCronVehicleLogBackfill(request);
+    }
+    if (url.pathname === "/cron/vehicle-log-backfill/last" && request.method === "GET") {
+      const last = await this.ctx.storage.get<VehicleLogBackfillLastRun>(VEHICLE_LOG_BACKFILL_LAST_RUN_KEY);
       return Response.json({ last: last ?? null });
     }
     // NET780 生データを無人で 検索→ダウンロード→R2/D1 アーカイブする (Refs #760 の 26)。
@@ -4136,6 +4154,107 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     const line = JSON.stringify({
       dtako_alc_upload_recent: record.error === undefined ? "done" : "failed",
       ...record,
+      theearth_logins: jobState.logins.length,
+    });
+    if (record.error === undefined) console.log(line);
+    else console.error(line);
+  }
+
+  /**
+   * POST /cron/vehicle-log-backfill — body `{comp_id, read_date, vehicle_no}` (Refs ippoan/alc-app#1214)。
+   * 1 台の `read_date` (JST の `YYYY-MM-DD`) の動態履歴を取り、`dtako_logs` に**無い時刻だけ**足す。
+   * 点呼簿のボタンが押すので、**キューに積んで即 202 `{queued: true}`** を返す
+   * (theearth の同時ログイン制約で、同じ会社のキューで直列)。受けた時点で結末の 1 件を
+   * 「積んだ」状態 (`started_at: null`) で置く。車の特定・送る行・数え方は `vehicle-log-backfill.ts`。
+   */
+  private async handleCronVehicleLogBackfill(request: Request): Promise<Response> {
+    let body: { comp_id?: unknown; read_date?: unknown; vehicle_no?: unknown };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return Response.json({ error: "JSON body が必要です" }, { status: 400 });
+    }
+    const compId = typeof body.comp_id === "string" ? body.comp_id.trim() : "";
+    if (!compId) return Response.json({ error: "comp_id が必要です" }, { status: 400 });
+    const requestedAt = new Date();
+    const parsedDate = parseReadDate(body.read_date, requestedAt);
+    if ("error" in parsedDate) return Response.json({ error: parsedDate.error }, { status: 400 });
+    const parsedNo = parseVehicleNo(body.vehicle_no);
+    if ("error" in parsedNo) return Response.json({ error: parsedNo.error }, { status: 400 });
+
+    const account = await this.resolveAccount(compId);
+    if (!account) {
+      return Response.json({ error: `comp_id=${compId} が DTAKO_ACCOUNTS に見つかりません` }, { status: 500 });
+    }
+    // binding が無いのを積んだ後で黙って失敗させない (`/cron/vehicle-state` と同じ)。
+    let rpc: AlcTenantDataForwarder;
+    try {
+      rpc = requireAlcTenantForwarder(this.env.AUTH_WORKER_RPC);
+    } catch (err) {
+      return Response.json({ error: describeUnknownError(err) }, { status: 503 });
+    }
+    const queued: VehicleLogBackfillLastRun = {
+      comp_id: account.comp_id,
+      read_date: parsedDate.readDate,
+      vehicle_no: parsedNo.vehicleNo,
+      requested_at: requestedAt.toISOString(),
+      started_at: null,
+      finished_at: null,
+      vehicle_cd: null,
+      vehicle_name: null,
+      points: null,
+      sent: 0,
+    };
+    await this.ctx.storage.put(VEHICLE_LOG_BACKFILL_LAST_RUN_KEY, queued);
+    this.ctx.waitUntil(
+      this.enqueueScrape(() => this.runVehicleLogBackfillJob(account, queued, rpc)).catch((err) => {
+        console.error(
+          JSON.stringify({
+            vehicle_log_backfill: "unexpected_error",
+            comp_id: account.comp_id,
+            error: describeUnknownError(err),
+          }),
+        );
+      }),
+    );
+    return Response.json({ queued: true }, { status: 202 });
+  }
+
+  /** 1 台の 1 日分の取り直しの本体 (`scrapeQueue` の直列化の中でだけ呼ばれる)。
+   * 履歴 (`recordCronScrapeHistory`)・通知は書かない (`vehicle-log-backfill.ts` の module doc)。 */
+  private async runVehicleLogBackfillJob(
+    account: DtakoAccountRaw,
+    queued: VehicleLogBackfillLastRun,
+    rpc: AlcTenantDataForwarder,
+  ): Promise<void> {
+    const running: VehicleLogBackfillLastRun = { ...queued, started_at: new Date().toISOString() };
+    await this.ctx.storage.put(VEHICLE_LOG_BACKFILL_LAST_RUN_KEY, running);
+    const jobState = this.makeTheearthLoginJobState();
+    const result = await runVehicleLogBackfill(
+      {
+        listVehicles: () =>
+          this.withTheearthLoginSession(account, jobState, (jar) =>
+            getVehicleStatesRaw(jar, VEHICLE_STATE_ALL_BRANCHES),
+          ),
+        fetchTrack: (vehicleCd, day) =>
+          this.withTheearthLoginSession(account, jobState, (jar) => getVehicleLogTrackRaw(jar, vehicleCd, day, day)),
+        rpc,
+        // ★ tenant は `DTAKO_ACCOUNTS` の値 (theearth の応答・呼び出しの body から作らない)。
+        tenantId: account.tenant_id,
+      },
+      queued.read_date,
+      queued.vehicle_no,
+    );
+    const record: VehicleLogBackfillLastRun = { ...running, finished_at: new Date().toISOString(), ...result };
+    await this.ctx.storage.put(VEHICLE_LOG_BACKFILL_LAST_RUN_KEY, record);
+    const line = JSON.stringify({
+      vehicle_log_backfill: record.error === undefined ? "done" : "failed",
+      comp_id: record.comp_id,
+      read_date: record.read_date,
+      vehicle_cd: record.vehicle_cd,
+      points: record.points,
+      sent: record.sent,
+      error: record.error,
       theearth_logins: jobState.logins.length,
     });
     if (record.error === undefined) console.log(line);

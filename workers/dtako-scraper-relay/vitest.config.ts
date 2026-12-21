@@ -98,6 +98,7 @@ export default defineConfig({
         'src/driver-master-run.ts',
         'src/dvr-ingest.ts',
         'src/vehicle-state-ingest.ts',
+        'src/vehicle-log-backfill.ts',
         'src/litigation-case.ts',
         'src/litigation-check.ts',
         'src/litigation-output.ts',

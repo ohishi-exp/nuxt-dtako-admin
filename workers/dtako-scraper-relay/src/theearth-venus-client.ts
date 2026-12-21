@@ -788,11 +788,25 @@ function logCellNumber(html: string, field: string, idx: number): number | null 
   return Number.isNaN(n) ? null : n;
 }
 
-/** postback 応答 HTML の VehicleDisp テーブルを VehicleLogPoint[] に変換する。 */
-export function parseVehicleLogRows(html: string): VehicleLogPoint[] {
+/** 動態履歴 1 点に、**DDMM の生値**を足したもの (`dtako_logs` へ足す取り直し用、Refs ippoan/alc-app#1214)。
+ *
+ * `dtako_logs` の `gps_latitude` / `gps_longitude` は 10 分 tick と同じく DDMM の生値を入れる列で、
+ * 十進度を入れると壊れる (`vehicle-state-ingest.ts` の doc)。`VehicleLogPoint` の十進度は
+ * `/dvr-api/log-track` の応答の形なので変えず、生値は別の型にだけ載せる。
+ * `driverName` は元から生の `"(コード)氏名"` (タグを外して trim しただけ) なのでそのまま使う。 */
+export interface VehicleLogPointRaw extends VehicleLogPoint {
+  /** 緯度の DDMM 生値 (例 34184639)。数値でなければ null。0 (GPS 未捕捉) も 0 のまま。 */
+  rawLatitude: number | null;
+  rawLongitude: number | null;
+}
+
+/** postback 応答 HTML の VehicleDisp テーブルを、生値つきの VehicleLogPointRaw[] に変換する。 */
+export function parseVehicleLogRowsRaw(html: string): VehicleLogPointRaw[] {
   // 行 index は GPS 緯度セルの id 列挙で確定する (全行に必ず存在)。
   const indexes = [...html.matchAll(/id="lstVehicle_lblGPSLatitude_(\d+)"/g)].map((m) => Number(m[1]));
   return indexes.map((i) => ({
+    rawLatitude: logCellNumber(html, "lblGPSLatitude", i),
+    rawLongitude: logCellNumber(html, "lblGPSLongitude", i),
     dataDatetime: extractLogCell(html, "lblDataDateTime", i),
     comuDatetime: extractLogCell(html, "lblComuDateTime", i),
     latitude: convertDdmmToDegrees(extractLogCell(html, "lblGPSLatitude", i)),
@@ -805,6 +819,12 @@ export function parseVehicleLogRows(html: string): VehicleLogPoint[] {
     driverName: extractLogCell(html, "lblDriverName", i),
     dataType: extractLogCell(html, "lblReciveTypeName", i),
   }));
+}
+
+/** postback 応答 HTML の VehicleDisp テーブルを VehicleLogPoint[] に変換する
+ * (`/dvr-api/log-track` の応答の形。生値は落とす)。 */
+export function parseVehicleLogRows(html: string): VehicleLogPoint[] {
+  return parseVehicleLogRowsRaw(html).map(({ rawLatitude: _lat, rawLongitude: _lng, ...point }) => point);
 }
 
 /**
@@ -823,6 +843,28 @@ export async function getVehicleLogTrack(
   endDay: string,
   fetchImpl: FetchLike = fetch,
 ): Promise<VehicleLogPoint[]> {
+  return parseVehicleLogRows(await fetchVehicleLogHtml(jar, vehicleCd, startDay, endDay, fetchImpl));
+}
+
+/** `getVehicleLogTrack` と同じ取り方で、DDMM の生値つきの点を返す (`vehicle-log-backfill.ts` 用)。 */
+export async function getVehicleLogTrackRaw(
+  jar: CookieJar,
+  vehicleCd: string,
+  startDay: string,
+  endDay: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<VehicleLogPointRaw[]> {
+  return parseVehicleLogRowsRaw(await fetchVehicleLogHtml(jar, vehicleCd, startDay, endDay, fetchImpl));
+}
+
+/** 動態履歴の 3 往復 (GET → 絞込 → 表示) をして、表示 postback の HTML を返す。 */
+async function fetchVehicleLogHtml(
+  jar: CookieJar,
+  vehicleCd: string,
+  startDay: string,
+  endDay: string,
+  fetchImpl: FetchLike,
+): Promise<string> {
   if (!/^\d+$/.test(vehicleCd)) {
     throw new DvrSearchParamError(`車輌CDは数値で指定してください: "${vehicleCd}"`);
   }
@@ -886,7 +928,7 @@ export async function getVehicleLogTrack(
   if (!dispRes.ok) {
     throw new TheearthClientError(`動態履歴の表示が HTTP ${dispRes.status} を返しました`);
   }
-  return parseVehicleLogRows(html3);
+  return html3;
 }
 
 // --- DVR 動画ファイル (VenusBridge 経由、Refs #90 実ページ検証済み) ---
