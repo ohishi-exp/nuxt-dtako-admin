@@ -648,8 +648,16 @@ import { chunkIds, countMakecsvResults, ichibanCheckIds, type MakecsvCounts } fr
 import {
   fetchBranchDailyReport,
   fetchDailyReportPdf,
+  fetchEtcUsageReportPdf,
+  fetchReadOperations,
   type BranchDailyReport,
 } from "./daily-report-preview";
+import {
+  PRINT_DOCS_ALC_PATH,
+  runPrintDocs,
+  type PrintDocsCronLastRun,
+  type PrintDocsMemo,
+} from "./print-docs";
 import {
   registerPdf as netprintRegisterPdf,
   waitForReservation as netprintWaitForReservation,
@@ -769,6 +777,12 @@ export interface VehicleStateCronLastRun {
   total_records: number | null;
   error: string | null;
 }
+
+/** 印刷用 PDF (日報・ETC 明細) を送れた (運行, 種類) の覚え (Refs ippoan/alc-app#1191)。
+ * 2 日で捨てる (`prunePrintDocsMemo`)。 */
+const PRINT_DOCS_MEMO_KEY = "print_docs_sent";
+/** 直近 1 回の印刷用 PDF 取得の結末 (`vehicle_state_last_run` と同じ流儀で 1 件だけ)。 */
+const PRINT_DOCS_LAST_RUN_KEY = "print_docs_last_run";
 
 /** 直近 1 回の DVR 取り込み cron の結末を置く DO storage のキー。
  * `driver_master_last_run` と同じ流儀で**1 件だけ**持つ (Refs #1094 の設計注意 8)。 */
@@ -1524,6 +1538,17 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     // 同じ DO に載る (`VEHICLE_STATE_CRON` の doc)。到達条件は /cron/dvr と同じ。
     if (url.pathname === "/cron/vehicle-state" && request.method === "POST") {
       return this.handleCronVehicleState(request);
+    }
+
+    // 読取済み運行の印刷用 PDF (日報・ETC 明細) を alc へ送る (Refs ippoan/alc-app#1191)。
+    // 車輌動態と同じ tick・同じ DO・同じキュー (theearth のログインを増やさない)。
+    if (url.pathname === "/cron/print-docs" && request.method === "POST") {
+      return this.handleCronPrintDocs(request);
+    }
+
+    if (url.pathname === "/cron/print-docs/last" && request.method === "GET") {
+      const last = await this.ctx.storage.get<PrintDocsCronLastRun>(PRINT_DOCS_LAST_RUN_KEY);
+      return Response.json({ last: last ?? null });
     }
 
     // 帰着予定の一覧を毎朝 1 通 (`RETURN_ETA_DAILY_CRON`)。D1 を読んで送るだけで theearth には触らない。
@@ -8203,6 +8228,110 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
     console.log(JSON.stringify({ return_eta_daily: "sent", origin, comp_id: compId, watches: watches.length }));
     return Response.json({ ok: true, comp_id: compId, sent: true, watches: watches.length });
+  }
+
+  /**
+   * POST /cron/print-docs — body `{comp_id}`。読取済み運行の日報・ETC 明細 PDF を alc へ送る
+   * (Refs ippoan/alc-app#1191)。tenant は `DTAKO_ACCOUNTS` の値だけ (body からは作らない)。
+   * binding が無いときは黙って 0 件にせず 503 (`handleCronVehicleState` と同じ)。
+   */
+  private async handleCronPrintDocs(request: Request): Promise<Response> {
+    let body: { comp_id?: unknown };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return dvrJsonError(400, "body must be JSON");
+    }
+    const compId = typeof body.comp_id === "string" ? body.comp_id.trim() : "";
+    if (!compId) return dvrJsonError(400, "comp_id は必須です");
+    const account = await this.resolveAccount(compId);
+    if (!account) {
+      return Response.json({ error: `comp_id=${compId} が DTAKO_ACCOUNTS に見つかりません` }, { status: 500 });
+    }
+    let rpc: AlcTenantDataForwarder;
+    try {
+      rpc = requireAlcTenantForwarder(this.env.AUTH_WORKER_RPC);
+    } catch (err) {
+      return Response.json({ error: describeUnknownError(err) }, { status: 503 });
+    }
+    // 動態の取り込みと同じキュー・同じログインのキャッシュ (theearth は同時ログインを許さない)。
+    return this.enqueueScrape(() => this.runPrintDocsCron(account, rpc));
+  }
+
+  /** 印刷用 PDF 取得の本体 (`scrapeQueue` の直列化の中でだけ呼ばれる)。
+   * どれを送るか・何を送るかは `print-docs.ts` の `runPrintDocs`。ここは theearth と alc の配線だけ。 */
+  private async runPrintDocsCron(
+    account: DtakoAccountRaw,
+    rpc: AlcTenantDataForwarder,
+  ): Promise<Response> {
+    const startedAt = new Date();
+    const jobState = this.makeTheearthLoginJobState();
+    const [storedMemo, previous] = await Promise.all([
+      this.ctx.storage.get<PrintDocsMemo>(PRINT_DOCS_MEMO_KEY),
+      this.ctx.storage.get<PrintDocsCronLastRun>(PRINT_DOCS_LAST_RUN_KEY),
+    ]);
+    const result = await runPrintDocs(
+      {
+        fetchOperations: (ranges) =>
+          this.withTheearthLoginSession(account, jobState, (jar) =>
+            fetchReadOperations(jar, ranges.readDate, ranges.window, fetch),
+          ),
+        fetchPdf: (operation, kind) =>
+          this.withTheearthLoginSession(account, jobState, (jar) =>
+            kind === "daily"
+              ? fetchDailyReportPdf(jar, { rows: [operation] })
+              : fetchEtcUsageReportPdf(jar, { rows: [operation] }),
+          ),
+        send: async (body) => {
+          // ★ tenant は `DTAKO_ACCOUNTS` の値 (theearth の応答からも body からも作らない)。
+          const res = await rpc.forwardAlcTenantData({
+            tenantId: account.tenant_id,
+            path: PRINT_DOCS_ALC_PATH,
+            method: "POST",
+            body,
+            contentType: "application/json",
+          });
+          unwrapAlcTenantData("alc print-docs", res);
+        },
+      },
+      startedAt,
+      storedMemo,
+    );
+    // 覚えは送れた分だけ増えている。書けなくても結末は変えない (次の tick で二重送信になりうるので warn)。
+    try {
+      await this.ctx.storage.put(PRINT_DOCS_MEMO_KEY, result.memo);
+    } catch (err) {
+      console.warn(JSON.stringify({ print_docs_memo: "put_failed", comp_id: account.comp_id, error: describeUnknownError(err) }));
+    }
+    const ok = result.error === null;
+    const finishedAt = new Date().toISOString();
+    const { memo: _memo, ...counts } = result;
+    const record: PrintDocsCronLastRun = {
+      comp_id: account.comp_id,
+      started_at: startedAt.toISOString(),
+      finished_at: finishedAt,
+      ok,
+      last_success_at: ok ? finishedAt : (previous?.last_success_at ?? null),
+      ...counts,
+    };
+    try {
+      await this.ctx.storage.put(PRINT_DOCS_LAST_RUN_KEY, record);
+    } catch (err) {
+      console.warn(JSON.stringify({ print_docs_last_run: "put_failed", comp_id: account.comp_id, error: describeUnknownError(err) }));
+    }
+    // ログに運行NO・氏名は出さない (件数と文面だけ。文面は runPrintDocs が伏せてある)。
+    const line = JSON.stringify({
+      print_docs_cron: ok ? "done" : "failed",
+      ...record,
+      theearth_logins: jobState.logins.length,
+      theearth_kicked: jobState.logins.some((l) => l.kicked),
+    });
+    if (ok) console.log(line);
+    else console.error(line);
+    return Response.json(
+      { ...record, theearth_logins: jobState.logins.length },
+      { status: ok ? 200 : 502 },
+    );
   }
 
   /** 車輌動態取り込みの本体 (`scrapeQueue` の直列化の中でだけ呼ばれる)。 */

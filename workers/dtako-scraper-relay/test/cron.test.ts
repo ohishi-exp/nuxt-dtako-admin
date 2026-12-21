@@ -832,6 +832,13 @@ const VEHICLE_STATE_SKIP = {
   ok: true,
   detail: 'VEHICLE_STATE_TARGETS 未設定のため skip',
 }
+/** 印刷用 PDF (Refs ippoan/alc-app#1191) も同じ tick・同じ対象 (`VEHICLE_STATE_TARGETS`) に相乗り。 */
+const PRINT_DOCS_SKIP = {
+  kind: 'print-docs',
+  target: '*',
+  ok: true,
+  detail: 'VEHICLE_STATE_TARGETS 未設定のため skip',
+}
 
 describe('runScheduledCron — DVR_CRON', () => {
   const now = new Date('2026-07-03T10:00:00Z')
@@ -849,6 +856,7 @@ describe('runScheduledCron — DVR_CRON', () => {
     expect(results).toEqual([
       { kind: 'dvr', target: '*', ok: true, detail: 'DVR_TARGETS 未設定のため skip' },
       VEHICLE_STATE_SKIP,
+      PRINT_DOCS_SKIP,
     ])
   })
 
@@ -866,6 +874,7 @@ describe('runScheduledCron — DVR_CRON', () => {
     expect(results).toEqual([
       { kind: 'dvr', target: '27324455', ok: true, detail: 'HTTP 202: {"accepted":true}' },
       VEHICLE_STATE_SKIP,
+      PRINT_DOCS_SKIP,
     ])
   })
 
@@ -879,6 +888,7 @@ describe('runScheduledCron — DVR_CRON', () => {
     expect(results).toEqual([
       { kind: 'dvr', target: '27324455', ok: false, detail: 'HTTP 502: {"error":"theearth 500"}' },
       VEHICLE_STATE_SKIP,
+      PRINT_DOCS_SKIP,
     ])
   })
 
@@ -896,6 +906,7 @@ describe('runScheduledCron — DVR_CRON', () => {
       { kind: 'dvr', target: 'aaa', ok: false, detail: 'binding down' },
       { kind: 'dvr', target: 'bbb', ok: true, detail: 'HTTP 202: ok' },
       VEHICLE_STATE_SKIP,
+      PRINT_DOCS_SKIP,
     ])
   })
 
@@ -911,6 +922,7 @@ describe('runScheduledCron — DVR_CRON', () => {
     expect(results).toEqual([
       { kind: 'dvr', target: 'aaa', ok: false, detail: 'not an Error' },
       VEHICLE_STATE_SKIP,
+      PRINT_DOCS_SKIP,
     ])
   })
 })
@@ -952,11 +964,16 @@ describe('runScheduledCron — 車輌動態 (DVR と同じ cron に相乗り)', 
       okDoCall(calls),
       now,
     )
-    // DVR は未設定なので DO 呼び出しは車輌動態の 1 本だけ。
+    // DVR は未設定なので DO 呼び出しは車輌動態と印刷用 PDF の 2 本だけ (同じ DO)。
     expect(calls).toEqual([
       {
         doKey: 'scraper-comp-27324455',
         path: '/cron/vehicle-state',
+        body: { comp_id: '27324455' },
+      },
+      {
+        doKey: 'scraper-comp-27324455',
+        path: '/cron/print-docs',
         body: { comp_id: '27324455' },
       },
     ])
@@ -976,11 +993,17 @@ describe('runScheduledCron — 車輌動態 (DVR と同じ cron に相乗り)', 
       okDoCall(calls),
       now,
     )
-    expect(calls.map((c) => c.path)).toEqual(['/cron/vehicle-state'])
+    expect(calls.map((c) => c.path)).toEqual(['/cron/vehicle-state', '/cron/print-docs'])
     expect(results).toEqual([
       { kind: 'dvr', target: '*', ok: true, detail: 'DVR_TARGETS 未設定のため skip' },
       {
         kind: 'vehicle-state',
+        target: '27324455',
+        ok: true,
+        detail: 'HTTP 202: {"accepted":true}',
+      },
+      {
+        kind: 'print-docs',
         target: '27324455',
         ok: true,
         detail: 'HTTP 202: {"accepted":true}',
@@ -999,7 +1022,7 @@ describe('runScheduledCron — 車輌動態 (DVR と同じ cron に相乗り)', 
     expect(calls.map((c) => c.path)).toEqual(['/cron/dvr'])
   })
 
-  it('両方設定されていれば 2 本とも同じ tick で dispatch される', async () => {
+  it('両方設定されていれば 3 本 (DVR・車輌動態・印刷用 PDF) とも同じ tick で dispatch される', async () => {
     const calls: Array<{ doKey: string; path: string; body: Record<string, string> }> = []
     const results = await runScheduledCron(
       DVR_CRON,
@@ -1010,8 +1033,10 @@ describe('runScheduledCron — 車輌動態 (DVR と同じ cron に相乗り)', 
       okDoCall(calls),
       now,
     )
-    expect(calls.map((c) => c.path).sort()).toEqual(['/cron/dvr', '/cron/vehicle-state'])
-    expect(results.map((r) => r.kind).sort()).toEqual(['dvr', 'vehicle-state'])
+    expect(calls.map((c) => c.path).sort()).toEqual(['/cron/dvr', '/cron/print-docs', '/cron/vehicle-state'])
+    expect(results.map((r) => r.kind).sort()).toEqual(['dvr', 'print-docs', 'vehicle-state'])
+    // 3 本とも同じ会社の同じ DO (= 同じキュー・同じ theearth ログイン)。
+    expect(new Set(calls.map((c) => c.doKey))).toEqual(new Set(['scraper-comp-27324455']))
   })
 
   it('DO が非 2xx / 例外でも 1 社に閉じる', async () => {

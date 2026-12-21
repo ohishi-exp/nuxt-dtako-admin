@@ -113,11 +113,54 @@ import {
   type HarvestRange,
 } from "./theearth-report-client";
 
-/** F-NRS1010 [運転日報]。F-DES1010 とは別ページ (grid の id prefix も `T1_` 付き)。 */
-const NRS_DAILY_REPORT_PATH = "/F-NRS1010[DailyOperationReport].aspx";
+/**
+ * プレビューから帳票 PDF を取るページ 1 つぶんの違い。**経路 (GET → 選択 hidden 4 本 →
+ * プレビュー postback → F-GRS0010 を待つ) は同じ**で、ページの path・ボタン・行 id だけが違う。
+ */
+interface PreviewReportPage {
+  path: string;
+  /** 画面番号 (エラー文言用、例 `F-NRS1010`)。 */
+  code: string;
+  /** プレビューボタンの ClientID。name はページから読む。 */
+  previewButtonId: string;
+  /** グリッドの行 id prefix (選択 hidden `txtCurrentID` に並べる値の形)。 */
+  rowIdPrefix: string;
+  /** エラー文言とログのラベル。 */
+  label: string;
+  /** `fetchWithJar` / `postForm` のログ用ラベルの接頭辞。 */
+  logPrefix: string;
+}
 
-/** プレビュー (`Button3`) の ClientID。name (`ctl00$MainContent$Button3`) はページから読む。 */
-const PREVIEW_BUTTON_ID = "MainContent_Button3";
+/** F-NRS1010 [運転日報]。F-DES1010 とは別ページ (grid の id prefix も `T1_` 付き)。
+ * プレビューは `Button3` (name `ctl00$MainContent$Button3`)。 */
+const NRS_DAILY_REPORT_PAGE: PreviewReportPage = {
+  path: "/F-NRS1010[DailyOperationReport].aspx",
+  code: "F-NRS1010",
+  previewButtonId: "MainContent_Button3",
+  rowIdPrefix: "MainContent_T1_lstOperation_row_",
+  label: "運転日報",
+  logPrefix: "nippo",
+};
+
+/**
+ * F-NRS1030 [ETC利用明細書] (2026-12-21 実機確定、Refs ippoan/alc-app#1191)。
+ *
+ * 一覧は F-VOS3020 と同じ `ucDataSelect` ユーザーコントロール (行 id
+ * `MainContent_ucDataSelect_lstOperation_row_N`、選択 hidden は `txtOperationNo` /
+ * `txtStartDateTime` / `txtCurrentID` / `txtIndex` で F-NRS1010 と同じ ClientID)。
+ * プレビューは `MainContent_btnPreview` (onclick 無しの素の submit)。応答の startup script に
+ * `window.open('F-GRS0010[PreviewDocument].aspx?title=E T C 利 用 明 細 書&fileName=<ts>')`
+ * が載り、そこから 1 運行 1 ページ・約 100KB の PDF が返った (6 運行で実測、いずれも 1 回目の
+ * GET で `application/pdf`)。期間の入力はページに無い (運行No で解決される)。
+ */
+const NRS_ETC_USAGE_REPORT_PAGE: PreviewReportPage = {
+  path: "/F-NRS1030[ETCUsageReport].aspx",
+  code: "F-NRS1030",
+  previewButtonId: "MainContent_btnPreview",
+  rowIdPrefix: "MainContent_ucDataSelect_lstOperation_row_",
+  label: "ETC利用明細書",
+  logPrefix: "etc_usage",
+};
 
 /** 選択状態を載せる hidden の ClientID。name は ASP.NET の ClientID とは別物なので
  * 都度ページから引く (`findFormFieldById`)。 */
@@ -127,9 +170,6 @@ const SELECTION_FIELD_IDS = {
   currentId: "txtCurrentID",
   index: "txtIndex",
 } as const;
-
-/** F-NRS1010 グリッドの行 id prefix (選択 hidden `txtCurrentID` に並べる値の形)。 */
-const NRS_ROW_ID_PREFIX = "MainContent_T1_lstOperation_row_";
 
 const DATE_JST_RE = /^\d{4}\/\d{2}\/\d{2}$/;
 /** F-DES1010 の lblBranchCD は非パディングの数値文字列 (実測 "1" / "8")。 */
@@ -171,13 +211,26 @@ export async function fetchBranchDailyReport(
     throw new ReportParamError(`営業所CD は 8 桁以内の数値で指定してください: "${params.branchCd}"`);
   }
   const range = dailyReportReadDateRange(params.dateJst);
+  const desRows = await fetchReadOperations(jar, range, range, fetchImpl, timeoutMs);
+  return { rows: desRows.filter((r) => r.branchCd === params.branchCd) };
+}
+
+/**
+ * F-DES1010 の運行を、読取日を `readDate` で**明示上書き**した上で harvest し、
+ * 退社日時 (= 読取日時) が `window` に入る行を返す (営業所では絞らない)。
+ * 表示条件の上書きは `withDisplayNarrow` が元へ戻す。
+ */
+export async function fetchReadOperations(
+  jar: CookieJar,
+  readDate: HarvestRange,
+  window: HarvestRange,
+  fetchImpl: FetchLike,
+  timeoutMs?: number,
+): Promise<DailyReportRow[]> {
   return withDisplayNarrow(
     jar,
-    { readDate: range },
-    async (j, firstPageHtml) => {
-      const desRows = await harvestDailyReport(j, range, fetchImpl, timeoutMs, firstPageHtml);
-      return { rows: desRows.filter((r) => r.branchCd === params.branchCd) };
-    },
+    { readDate },
+    (j, firstPageHtml) => harvestDailyReport(j, window, fetchImpl, timeoutMs, firstPageHtml),
     fetchImpl,
     timeoutMs,
   );
@@ -205,11 +258,12 @@ export interface OperationSelection {
  */
 export function buildOperationSelection(
   rows: readonly Pick<DailyReportRow, "operationNo" | "startDateTime">[],
+  rowIdPrefix: string = NRS_DAILY_REPORT_PAGE.rowIdPrefix,
 ): OperationSelection {
   return {
     operationNo: rows.map((r) => r.operationNo).join(","),
     startDateTime: rows.map((r) => r.startDateTime).join(","),
-    currentId: rows.map((_, i) => `${NRS_ROW_ID_PREFIX}${i}`).join(","),
+    currentId: rows.map((_, i) => `${rowIdPrefix}${i}`).join(","),
     index: "0",
   };
 }
@@ -224,6 +278,22 @@ export function buildOperationSelection(
  */
 export function parsePreviewDocumentUrl(html: string): string | null {
   return html.match(/window\.open\('(F-GRS0010\[PreviewDocument\][^']*)'\)/)?.[1] ?? null;
+}
+
+/**
+ * プレビュー応答の startup script に載った「該当データがありません」系のメッセージを拾う。
+ *
+ * theearth はデータが無いとき帳票 URL を出さず、`DispMsg('該当データがありません。')` を
+ * 返す (F-ERS2010 で実測。theearth-venus skill の『拘束時間管理表』節)。ETC 利用が 0 件の
+ * 運行の ETC 明細もこの形になる見込み — **0 件の運行では未実測** (#1191。直近の運行が
+ * どれも高速を使っていて引けなかった)。拾えなければ null (呼び手は「帳票 URL が無い」で
+ * loud fail する = 黙って「なし」に倒さない)。
+ */
+export function parseNoDataMessage(html: string): string | null {
+  for (const m of html.matchAll(/(?:DispMsg|NpMsg\w*|alert)\(\s*'([^']*)'/g)) {
+    if (/該当|データがありません|対象.*ありません/.test(m[1])) return m[1];
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -284,20 +354,51 @@ export async function fetchDailyReportPdf(
   timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
   poll: DailyReportPdfPollOptions = {},
 ): Promise<Uint8Array> {
-  if (params.rows.length === 0) {
-    throw new ReportParamError("運転日報 PDF の対象運行が 0 件です");
-  }
-  const url = `${BASE_URL}${NRS_DAILY_REPORT_PATH}`;
-  const listHtml = await fetchDailyOperationReportHtml(jar, url, fetchImpl, timeoutMs);
+  const pdf = await fetchPreviewReportPdf(NRS_DAILY_REPORT_PAGE, jar, params, fetchImpl, timeoutMs, poll, false);
+  // allowNoData=false なので null にはならない (帳票 URL が無ければ投げている)。
+  return pdf as Uint8Array;
+}
 
-  const previewButton = findFormFieldById(listHtml, PREVIEW_BUTTON_ID);
+/**
+ * 対象運行ぶんの公式「ETC利用明細書」(F-NRS1030) の PDF を取る (Refs ippoan/alc-app#1191)。
+ * 経路は `fetchDailyReportPdf` と同じ (ページだけ違う)。
+ *
+ * **theearth が「該当データがありません」を返したら null** (ETC 利用が 0 件の運行 —
+ * 送るものが無い)。帳票 URL もメッセージも無い応答は投げる。
+ */
+export async function fetchEtcUsageReportPdf(
+  jar: CookieJar,
+  params: FetchDailyReportPdfParams,
+  fetchImpl: FetchLike = fetch,
+  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+  poll: DailyReportPdfPollOptions = {},
+): Promise<Uint8Array | null> {
+  return fetchPreviewReportPdf(NRS_ETC_USAGE_REPORT_PAGE, jar, params, fetchImpl, timeoutMs, poll, true);
+}
+
+async function fetchPreviewReportPdf(
+  page: PreviewReportPage,
+  jar: CookieJar,
+  params: FetchDailyReportPdfParams,
+  fetchImpl: FetchLike,
+  timeoutMs: number,
+  poll: DailyReportPdfPollOptions,
+  allowNoData: boolean,
+): Promise<Uint8Array | null> {
+  if (params.rows.length === 0) {
+    throw new ReportParamError(`${page.label} PDF の対象運行が 0 件です`);
+  }
+  const url = `${BASE_URL}${page.path}`;
+  const listHtml = await fetchReportPageHtml(page, jar, url, fetchImpl, timeoutMs);
+
+  const previewButton = findFormFieldById(listHtml, page.previewButtonId);
   if (!previewButton) {
     throw new TheearthClientError(
-      "運転日報のプレビューボタン (Button3) が見つかりません — theearth-np のページ仕様変更の可能性があります",
+      `${page.label}のプレビューボタン (${page.previewButtonId.replace(/^MainContent_/, "")}) が見つかりません — theearth-np のページ仕様変更の可能性があります`,
     );
   }
   const fields = serializeFormFields(listHtml);
-  const selection = buildOperationSelection(params.rows);
+  const selection = buildOperationSelection(params.rows, page.rowIdPrefix);
   for (const [key, id] of Object.entries(SELECTION_FIELD_IDS) as [
     keyof typeof SELECTION_FIELD_IDS,
     string,
@@ -305,7 +406,7 @@ export async function fetchDailyReportPdf(
     const field = findFormFieldById(listHtml, id);
     if (!field) {
       throw new TheearthClientError(
-        `運転日報の選択フィールド (${id}) が見つかりません — theearth-np のページ仕様変更の可能性があります`,
+        `${page.label}の選択フィールド (${id}) が見つかりません — theearth-np のページ仕様変更の可能性があります`,
       );
     }
     fields[field.name] = selection[key];
@@ -319,42 +420,44 @@ export async function fetchDailyReportPdf(
     new URLSearchParams(fields),
     fetchImpl,
     previewTimeoutMs,
-    "nippo_preview",
+    `${page.logPrefix}_preview`,
   );
   if (!res.ok) {
-    throw new TheearthClientError(`運転日報のプレビューが HTTP ${res.status} を返しました`);
+    throw new TheearthClientError(`${page.label}のプレビューが HTTP ${res.status} を返しました`);
   }
   const previewHtml = await res.text();
   if (isLoginRedirect(previewHtml)) {
     throw new VenusSessionExpiredError(
-      "運転日報のプレビュー後にログイン画面が返されました — theearth セッションが切れています",
+      `${page.label}のプレビュー後にログイン画面が返されました — theearth セッションが切れています`,
     );
   }
   const documentUrl = parsePreviewDocumentUrl(previewHtml);
   if (!documentUrl) {
+    if (allowNoData && parseNoDataMessage(previewHtml) !== null) return null;
     throw new TheearthClientError(
-      `運転日報のプレビュー応答に帳票 URL (F-GRS0010) がありません (対象 ${params.rows.length} 件) — ` +
+      `${page.label}のプレビュー応答に帳票 URL (F-GRS0010) がありません (対象 ${params.rows.length} 件) — ` +
         "運行の選択がサーバに届いていない可能性があります",
     );
   }
-  return fetchPreviewDocument(jar, documentUrl, fetchImpl, previewTimeoutMs, poll);
+  return fetchPreviewDocument(page, jar, documentUrl, fetchImpl, previewTimeoutMs, poll);
 }
 
-/** F-NRS1010 を GET して full form HTML を返す (プレビュー postback 用)。 */
-async function fetchDailyOperationReportHtml(
+/** 帳票ページを GET して full form HTML を返す (プレビュー postback 用)。 */
+async function fetchReportPageHtml(
+  page: PreviewReportPage,
   jar: CookieJar,
   url: string,
   fetchImpl: FetchLike,
   timeoutMs: number,
 ): Promise<string> {
-  const res = await fetchWithJar(jar, url, { method: "GET" }, fetchImpl, timeoutMs, "nippo_list");
+  const res = await fetchWithJar(jar, url, { method: "GET" }, fetchImpl, timeoutMs, `${page.logPrefix}_list`);
   if (!res.ok) {
-    throw new TheearthClientError(`運転日報 (F-NRS1010) の取得が HTTP ${res.status} を返しました`);
+    throw new TheearthClientError(`${page.label} (${page.code}) の取得が HTTP ${res.status} を返しました`);
   }
   const html = await res.text();
   if (isLoginRedirect(html)) {
     throw new VenusSessionExpiredError(
-      "運転日報 (F-NRS1010) がログイン画面を返しました — theearth セッションが切れています",
+      `${page.label} (${page.code}) がログイン画面を返しました — theearth セッションが切れています`,
     );
   }
   return html;
@@ -367,6 +470,7 @@ async function fetchDailyOperationReportHtml(
  * のか切り分けられないため。
  */
 async function fetchPreviewDocument(
+  page: PreviewReportPage,
   jar: CookieJar,
   documentUrl: string,
   fetchImpl: FetchLike,
@@ -381,7 +485,7 @@ async function fetchPreviewDocument(
   let lastContentType = "";
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (attempt > 0) await sleep(intervalMs);
-    const res = await fetchWithJar(jar, url, { method: "GET" }, fetchImpl, timeoutMs, "nippo_pdf");
+    const res = await fetchWithJar(jar, url, { method: "GET" }, fetchImpl, timeoutMs, `${page.logPrefix}_pdf`);
     lastStatus = res.status;
     lastContentType = res.headers.get("content-type") ?? "";
     if (res.ok && lastContentType.includes("application/pdf")) {
@@ -392,11 +496,11 @@ async function fetchPreviewDocument(
     assertNotLoginPage(
       res,
       lastContentType.includes("text/html") ? await res.text() : "",
-      "運転日報 PDF の取得でログイン画面が返されました — theearth セッションが切れています",
+      `${page.label} PDF の取得でログイン画面が返されました — theearth セッションが切れています`,
     );
   }
   throw new TheearthClientError(
-    `運転日報 PDF が ${maxAttempts} 回の試行で取得できませんでした ` +
+    `${page.label} PDF が ${maxAttempts} 回の試行で取得できませんでした ` +
       `(最後の応答: HTTP ${lastStatus} ${lastContentType || "content-type 不明"})`,
   );
 }

@@ -410,6 +410,12 @@ export default {
       return handleVehicleStateStatus(request, env);
     }
 
+    if (url.pathname === "/kintai-relay/print-docs-status" && request.method === "POST") {
+      // 読取済み運行の印刷用 PDF (日報・ETC 明細) を alc へ送る 10 分 tick の**直近 1 回の結末**
+      // (拾った運行数・送れた数・失敗) を comp ごとに読む (Refs ippoan/alc-app#1191)。
+      return handlePrintDocsStatus(request, env);
+    }
+
     if (url.pathname === "/kintai-relay/netprint-targets" && request.method === "GET") {
       // 日報 netprint の通知先設定 (KV `netprint_targets`) を読む (Refs #874 の 12)。
       // 画面 (`/scraper` の「日報netprint」タブ) が編集するための口
@@ -2102,8 +2108,26 @@ export function handleVehicleStateStatus(
 }
 
 /**
- * `scraper-comp-{compId}` DO が 1 件だけ持つ「直近 1 回の結末」を読む 3 route
- * (`driver-master-status` / `dvr-status` / `vehicle-state-status`) の共通部。
+ * `POST /kintai-relay/print-docs-status` — 印刷用 PDF (日報・ETC 明細) を alc へ送る tick の
+ * **直近 1 回の結末**を comp ごとに返す (Refs ippoan/alc-app#1191)。読むだけ。
+ * 母集団は車輌動態と同じ `VEHICLE_STATE_TARGETS` (同じ tick・同じ対象に相乗りしているため)。
+ */
+export function handlePrintDocsStatus(
+  request: Request,
+  env: RelayWorkerEnv,
+): Promise<Response> {
+  return handleDoLastRunStatus(request, env, "/cron/print-docs/last", async () => {
+    const targetsRaw = await resolveVehicleStateTargetsRaw(
+      env.DTAKO_CONFIG_KV,
+      env.VEHICLE_STATE_TARGETS,
+    );
+    return parseVehicleStateTargets(targetsRaw).map((t) => t.comp_id);
+  });
+}
+
+/**
+ * `scraper-comp-{compId}` DO が 1 件だけ持つ「直近 1 回の結末」を読む 4 route
+ * (`driver-master-status` / `dvr-status` / `vehicle-state-status` / `print-docs-status`) の共通部。
  * **読むだけ** — 同期を起動しない。
  *
  * cron の実行履歴は Cloudflare 側からしか見えず、「あの回は成功したのか」を後から

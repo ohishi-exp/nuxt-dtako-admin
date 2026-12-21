@@ -88,6 +88,7 @@ export default defineConfig({
         'src/lineworks-notify.ts',
         'src/netprint-client.ts',
         'src/daily-report-preview.ts',
+        'src/print-docs.ts',
         'src/netprint-cron.ts',
         'src/kosoku-daily.ts',
         'src/scrape-alert.ts',
