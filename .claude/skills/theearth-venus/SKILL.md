@@ -40,6 +40,7 @@ consumer 実装: `nuxt-dtako-admin/workers/dtako-scraper-relay/src/theearth-clie
 | NET780ダウンロード | `F-VOS3020` | `VehicleComDataDownLoad.aspx` |
 | 日報 | `F-NRS1010` | `DailyOperationReport.aspx` (作業時間の一括取得元) |
 | 拘束時間管理表 | `F-ERS2010` | `RestraintDataReport.aspx` |
+| ETC利用明細書 | `F-NRS1030` | `ETCUsageReport.aspx` (1 運行 1 枚の PDF 帳票) |
 | 出力ファイル形式 (連動出力形式) | `ddlSystem` | F-NOS3010。日付範囲でも選択でも送る (KUDGSIR が欠ける) |
 
 横断検索は `scripts/xref.sh <語>` でも可 (スクリプト本体は別 PR で追加中)。
@@ -851,6 +852,33 @@ Worker 実装は「PageLoad を再現するのではなく、実ブラウザと�
 セッション切れは `redirected===true` (finalUrl が `F-OES1010[Login]`) で機械検知 → 再ログイン。
 他ユーザーが並び順を変える可能性があるので **harvest 前に必ずこの GET で確認** (or 日報グリッドの
 退社日時列で単調非増加をランタイム検証) してから早期打ち切りに入る。
+
+## ETC利用明細書 F-NRS1030[ETCUsageReport] の PDF 取得 (2026-12-21 実機確定、Refs ippoan/alc-app#1191)
+
+> consumer: `workers/dtako-scraper-relay/src/daily-report-preview.ts`
+> (`fetchEtcUsageReportPdf`。運転日報 F-NRS1010 の `fetchDailyReportPdf` と経路を共用)。
+> 10 分 tick で読取済み運行に回すのは `print-docs.ts` (`runPrintDocs`)
+
+- **一覧は F-VOS3020 と同じ `ucDataSelect` ユーザーコントロール**。行 id は
+  `MainContent_ucDataSelect_lstOperation_<Field>_<row>` (Field は F-NRS1010 と同系列 —
+  `lblOperationNo` / `lblStartDateTime` / `lblVehicleName` / `lblWorkEndDateTime` / 作業1〜5時間 等)。
+  グリッドは F-GOS0030 の共有の絞込 (読取日の下限など) が掛かった状態で返る
+- **選択 hidden は ClientID が F-NRS1010 と同じ** (`txtOperationNo` / `txtStartDateTime` /
+  `txtCurrentID` / `txtIndex`。name は `ctl00$MainContent$ucDataSelect$…`)。他に `txtReadNo` /
+  `txtProcessStart` があるが行選択では空のまま
+- **プレビュー = `MainContent_btnPreview`** (name `ctl00$MainContent$btnPreview`、onclick 無しの素の submit)。
+  full form 直列化 + 選択 hidden 4 本を書いて postback すると、応答の startup script に
+  `window.open('F-GRS0010[PreviewDocument].aspx?title=E T C 利 用 明 細 書&fileName=<14 桁>')` が載る
+  (fileName に `_0` の suffix は付かなかった。URL は組み立てずそのまま使う)。その URL を GET すると
+  PDF (C1Reports 製、1 運行 1 ページ・約 100KB) が返る。6 運行で実測し、いずれも 1 回目の GET で
+  `application/pdf`、プレビュー postback は約 1 秒
+- **期間の入力はページに無い** — 選択した運行No で解決される。設定画面 F-NRS1031[ETCUsageReportConfig]
+  (合計欄・認証欄・往復別合計の表示) にも、ETC 利用 0 件の運行の扱いの設定は無い
+- **未実測**: ETC 利用が 0 件の運行で何が返るか (`該当データがありません` の DispMsg か、空の帳票か)。
+  直近の運行がどれも高速を使っていて引けなかった。`fetchEtcUsageReportPdf` は前者なら null
+  (送らない)、後者なら空の帳票をそのまま返す
+- 帳票 PDF の後ろに HTML が付くことがある (F-NRS1010 で実測 934B)。プリンターへ直送する経路では
+  `print-docs.ts` の `trimPdfTrailer` で最後の `%%EOF` までに切っている
 
 ## 拘束時間管理表 F-ERS2010[RestraintDataReport] の CSV 取得 (2026-07-16 実機確定、Refs #241)
 

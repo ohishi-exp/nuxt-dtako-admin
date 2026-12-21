@@ -54,7 +54,8 @@ export const NETPRINT_CRON = "30 21 * * *";
  * `DVR_TARGETS` (KV `dvr_targets` が正) 設定時のみ実走。
  *
  * ★ **車輌動態 (`dtako_logs`) の取り込みもこの 1 本に相乗りしている** (Refs #1098)。
- * `VEHICLE_STATE_CRON` の doc に理由。 */
+ * `VEHICLE_STATE_CRON` の doc に理由。読取済み運行の印刷用 PDF (日報・ETC 明細、
+ * `print-docs.ts`、Refs ippoan/alc-app#1191) も同じ理由で同じ 1 本・同じ DO に載る。 */
 export const DVR_CRON = "*/10 * * * *";
 
 /**
@@ -525,7 +526,7 @@ export async function dispatchEtcAccounts(
 export const DTAKO_ACCOUNTS_EMPTY_DETAIL = "DTAKO_ACCOUNTS 未設定のため skip";
 
 export interface CronRunResult {
-  kind: "dtako" | "etc" | "restraint" | "netprint" | "driver-master" | "dvr" | "vehicle-state" | "ichiban-makecsv" | "return-eta-daily" | "vehicle-health" | "none";
+  kind: "dtako" | "etc" | "restraint" | "netprint" | "driver-master" | "dvr" | "vehicle-state" | "print-docs" | "ichiban-makecsv" | "return-eta-daily" | "vehicle-health" | "none";
   target: string;
   ok: boolean;
   detail: string;
@@ -807,11 +808,17 @@ export async function runScheduledCron(
     // ★★ **設定は独立に評価して結果を連結する。**「片方が未設定なら早期 return」に
     // すると、`DVR_TARGETS` の設定漏れが車輌動態を人質に取る (逆も同じ) — 画面が
     // 止まったまま「skip」とだけログに出る、いま直そうとしている故障と同じ形になる。
-    const [dvr, vehicleState] = await Promise.all([
+    //
+    // ★ 3 本目: 読取済み運行の印刷用 PDF (日報・ETC 明細、Refs ippoan/alc-app#1191)。対象は
+    // 車輌動態と同じ `VEHICLE_STATE_TARGETS` の会社で、同じ DO の同じキューに 1 件積むだけ
+    // (トリガーも theearth のログインも増やさない)。
+    const vehicleStateTargets = parseVehicleStateTargets(env.vehicleStateTargetsRaw);
+    const [dvr, vehicleState, printDocs] = await Promise.all([
       dispatchCompIdTargets("dvr", parseDvrTargets(env.dvrTargetsRaw), "/cron/dvr", "DVR_TARGETS", callDo),
-      dispatchCompIdTargets("vehicle-state", parseVehicleStateTargets(env.vehicleStateTargetsRaw), "/cron/vehicle-state", "VEHICLE_STATE_TARGETS", callDo),
+      dispatchCompIdTargets("vehicle-state", vehicleStateTargets, "/cron/vehicle-state", "VEHICLE_STATE_TARGETS", callDo),
+      dispatchCompIdTargets("print-docs", vehicleStateTargets, "/cron/print-docs", "VEHICLE_STATE_TARGETS", callDo),
     ]);
-    return [...dvr, ...vehicleState];
+    return [...dvr, ...vehicleState, ...printDocs];
   }
 
   if (cron === ICHIBAN_MAKECSV_CRON) {
