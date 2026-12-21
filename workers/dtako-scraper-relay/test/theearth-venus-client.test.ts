@@ -14,6 +14,7 @@ import {
   requestDvrFileTransfer,
   convertDdmmToDegrees,
   getVehicleLogTrack,
+  getVehicleLogTrackRaw,
   getVehicleStates,
   requestDvrFileTransferMulti,
   searchDvrData,
@@ -1131,5 +1132,49 @@ describe("getVehicleLogTrack", () => {
       sequenceFetch([pageWithLogoutLink(), okHidden(), pageWithLogoutLink()]),
     );
     expect(rows).toHaveLength(1);
+  });
+});
+
+describe("getVehicleLogTrackRaw — DDMM の生値つき (Refs ippoan/alc-app#1214)", () => {
+  // 値は架空。乗務員は実ページと同じ "(コード)氏名" の形 (行ごとに lblDriverName_<i> がある)。
+  const rows: Array<Record<string, string>> = [
+    {
+      lblGPSLatitude: "34184639",
+      lblGPSLongitude: "132167870",
+      lblDataDateTime: "07/03 00:01",
+      lblSpeed: "82",
+      lblDriverName: "(1078)運転　太郎",
+    },
+    { lblGPSLatitude: "0", lblGPSLongitude: "x", lblDataDateTime: "07/03 00:11", lblDriverName: "(2001)架空　次郎" },
+  ];
+
+  it("★ 緯度経度の生値 (DDMM の整数) と、行ごとの生の乗務員名を返す。同じ 3 往復で取る", async () => {
+    const { fetchImpl, bodies } = logTrackFetch(vehicleDispHtml(rows));
+    const points = await getVehicleLogTrackRaw(createCookieJar(), "1802", "2026/07/03", "2026/07/03", fetchImpl);
+    expect(bodies[1]).toContain("ddlVehicle=0000001802");
+    expect(points.map((p) => [p.rawLatitude, p.rawLongitude, p.dataDatetime, p.driverName])).toEqual([
+      [34184639, 132167870, "07/03 00:01", "(1078)運転　太郎"],
+      [0, null, "07/03 00:11", "(2001)架空　次郎"],
+    ]);
+    // 十進度の項目は今まで通り
+    expect(points[0]!.latitude).toBeCloseTo(34 + 18.4639 / 60, 5);
+  });
+
+  it("★ /dvr-api/log-track が返す getVehicleLogTrack の点は今までのキーだけ (生値を足さない)", async () => {
+    const { fetchImpl } = logTrackFetch(vehicleDispHtml(rows));
+    const points = await getVehicleLogTrack(createCookieJar(), "1802", "2026/07/03", "2026/07/03", fetchImpl);
+    expect(points[0]).toEqual({
+      dataDatetime: "07/03 00:01",
+      comuDatetime: null,
+      latitude: 34 + 18.4639 / 60,
+      longitude: 132 + 16.787 / 60,
+      speed: 82,
+      revo: null,
+      state: null,
+      roadType: null,
+      address: null,
+      driverName: "(1078)運転　太郎",
+      dataType: null,
+    });
   });
 });

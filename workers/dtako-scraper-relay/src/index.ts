@@ -77,7 +77,8 @@ import {
   type AlcTenantDataForwarder,
 } from "./alc-tenant-rpc";
 import { VIEWER_COMPS_PATH, viewerCompIdsForTenant } from "./restraint-viewer-auth";
-import { parseReadDate, type AlcUploadRecentLastRun } from "./alc-upload-recent";
+import { parseReadDate } from "./alc-upload-recent";
+import { parseVehicleNo } from "./vehicle-log-backfill";
 import { respondAnnualReport } from "./min-wage-annual-report";
 import { renderPdf } from "./pdf-render";
 import {
@@ -378,6 +379,15 @@ export default {
     if (url.pathname === "/kintai-relay/dtako-alc-upload-recent-status" && request.method === "GET") {
       // 上の口の直近 1 回の結末を comp ごとに読む (読むだけ)
       return handleDtakoAlcUploadRecentStatus(request, env);
+    }
+    if (url.pathname === "/kintai-relay/vehicle-log-backfill" && request.method === "POST") {
+      // 1 台の 1 日分の動態を履歴から取り直し dtako_logs に無い時刻だけ足す (点呼簿、Refs ippoan/alc-app#1214)。
+      // テナントの各 comp の DO (/cron/vehicle-log-backfill) に積んで即 202
+      return handleVehicleLogBackfill(request, env);
+    }
+    if (url.pathname === "/kintai-relay/vehicle-log-backfill-status" && request.method === "GET") {
+      // 上の口の直近 1 回の結末を comp ごとに読む (読むだけ)
+      return handleVehicleLogBackfillStatus(request, env);
     }
 
     if (url.pathname === "/kintai-relay/driver-master-status" && request.method === "POST") {
@@ -1581,7 +1591,7 @@ export async function handleDriverMasterRun(request: Request, env: RelayWorkerEn
 }
 
 /**
- * `/kintai-relay/dtako-alc-upload-recent(-status)` の前置き: `X-Alc-Proxy-Secret` を constant-time で
+ * `/kintai-relay/dtako-alc-upload-recent(-status)`・`/kintai-relay/vehicle-log-backfill(-status)` の前置き: `X-Alc-Proxy-Secret` を constant-time で
  * 検証し、`tenant_id` から comp_id を引く (`handleDriverMasterRun` と同じ。**tenant_id は選択子で
  * 認可ではない**)。0 件は 404、設定が壊れていれば 503。
  */
@@ -1636,16 +1646,29 @@ export async function handleDtakoAlcUploadRecent(request: Request, env: RelayWor
   if ("error" in comps) return noStoreJson(comps.status, { error: comps.error });
   const parsed = parseReadDate(body.read_date, new Date());
   if ("error" in parsed) return noStoreJson(400, { error: parsed.error });
+  // ★ comp_id と read_date だけを渡す (tenant_id を DO へ運ばない)。
+  return enqueueToTenantComps(env, comps.compIds, "/cron/dtako/alc-upload-recent", { read_date: parsed.readDate });
+}
 
+/**
+ * テナントの各 comp の DO へ `doPath` を `{comp_id, ...payload}` で POST し (DO はキューに積んで即 202)、
+ * **202 `{queued: [comp_id…]}`** を返す。DO が 202 以外を返した会社があれば、その会社の応答をそのまま返す
+ * (積めた会社が 0 でない限り 202 にはしない)。**tenant_id は DO へ運ばない**。
+ */
+async function enqueueToTenantComps(
+  env: RelayWorkerEnv,
+  compIds: string[],
+  doPath: string,
+  payload: Record<string, string>,
+): Promise<Response> {
   const queued: string[] = [];
-  for (const compId of comps.compIds) {
+  for (const compId of compIds) {
     const res = await env.RELAY.get(env.RELAY.idFromName(`scraper-comp-${compId}`)).fetch(
-      "https://relay.internal/cron/dtako/alc-upload-recent",
+      `https://relay.internal${doPath}`,
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        // ★ comp_id と read_date だけを渡す (tenant_id を DO へ運ばない)。
-        body: JSON.stringify({ comp_id: compId, read_date: parsed.readDate }),
+        body: JSON.stringify({ comp_id: compId, ...payload }),
       },
     );
     const text = await res.text();
@@ -1678,7 +1701,20 @@ const ALC_UPLOAD_RECENT_NEVER_RUN = {
  * finished_at, listed, skipped, uploaded, failed, error?}]}`。テナントの comp は全部出し、
  * 一度も実行していない comp は comp_id 以外 null。DO が読めなかった comp も null で、`error` に理由。
  */
-export async function handleDtakoAlcUploadRecentStatus(request: Request, env: RelayWorkerEnv): Promise<Response> {
+export function handleDtakoAlcUploadRecentStatus(request: Request, env: RelayWorkerEnv): Promise<Response> {
+  return tenantCompsLastRun(request, env, "/cron/dtako/alc-upload-recent/last", ALC_UPLOAD_RECENT_NEVER_RUN);
+}
+
+/**
+ * テナントの comp ごとに DO の `lastPath` (`{last}`) を読み、`{results: [...]}` で返す (読むだけ)。
+ * 一度も実行していない comp は `{comp_id, ...neverRun}`。DO が読めなかった comp も同じ形で、`error` に理由。
+ */
+async function tenantCompsLastRun(
+  request: Request,
+  env: RelayWorkerEnv,
+  lastPath: string,
+  neverRun: Record<string, null>,
+): Promise<Response> {
   const tenantId = new URL(request.url).searchParams.get("tenant_id");
   const comps = await alcUploadRecentCompIds(request, env, tenantId);
   if ("error" in comps) return noStoreJson(comps.status, { error: comps.error });
@@ -1686,21 +1722,69 @@ export async function handleDtakoAlcUploadRecentStatus(request: Request, env: Re
   for (const compId of comps.compIds) {
     try {
       const res = await env.RELAY.get(env.RELAY.idFromName(`scraper-comp-${compId}`)).fetch(
-        "https://relay.internal/cron/dtako/alc-upload-recent/last",
+        `https://relay.internal${lastPath}`,
       );
       const text = await res.text();
       if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 200)}`);
-      const last = (JSON.parse(text) as { last: AlcUploadRecentLastRun | null }).last;
-      results.push(last ?? { comp_id: compId, ...ALC_UPLOAD_RECENT_NEVER_RUN });
+      const last = (JSON.parse(text) as { last: object | null }).last;
+      results.push(last ?? { comp_id: compId, ...neverRun });
     } catch (err) {
       results.push({
         comp_id: compId,
-        ...ALC_UPLOAD_RECENT_NEVER_RUN,
+        ...neverRun,
         error: err instanceof Error ? err.message : String(err),
       });
     }
   }
   return noStoreJson(200, { results });
+}
+
+/**
+ * `POST /kintai-relay/vehicle-log-backfill` — body `{tenant_id, read_date, vehicle_no}` (Refs ippoan/alc-app#1214)。
+ * 点呼簿の車両の行の「この車のその日の動態を取り直す」ボタンの口。テナントの各 comp の DO へ
+ * `/cron/vehicle-log-backfill` を送り、**202 `{queued: [comp_id…]}`** を返す。認可・comp の引き方・
+ * `read_date` の検査は `dtako-alc-upload-recent` と同じ。`vehicle_no` は車番の数字 (`parseVehicleNo`)。
+ * 複数 comp のテナントでは、車の居ない comp は結末が `vehicle_not_found` になる (正常)。
+ */
+export async function handleVehicleLogBackfill(request: Request, env: RelayWorkerEnv): Promise<Response> {
+  let body: { tenant_id?: unknown; read_date?: unknown; vehicle_no?: unknown };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    body = {};
+  }
+  const comps = await alcUploadRecentCompIds(request, env, body.tenant_id);
+  if ("error" in comps) return noStoreJson(comps.status, { error: comps.error });
+  const parsedDate = parseReadDate(body.read_date, new Date());
+  if ("error" in parsedDate) return noStoreJson(400, { error: parsedDate.error });
+  const parsedNo = parseVehicleNo(body.vehicle_no);
+  if ("error" in parsedNo) return noStoreJson(400, { error: parsedNo.error });
+  return enqueueToTenantComps(env, comps.compIds, "/cron/vehicle-log-backfill", {
+    read_date: parsedDate.readDate,
+    vehicle_no: parsedNo.vehicleNo,
+  });
+}
+
+/** 一度も実行していない comp の行 (comp_id 以外 null)。 */
+const VEHICLE_LOG_BACKFILL_NEVER_RUN = {
+  read_date: null,
+  vehicle_no: null,
+  requested_at: null,
+  started_at: null,
+  finished_at: null,
+  vehicle_cd: null,
+  vehicle_name: null,
+  points: null,
+  sent: null,
+} as const;
+
+/**
+ * `GET /kintai-relay/vehicle-log-backfill-status?tenant_id=…` — 上の口の**直近 1 回の結末**を comp ごとに返す
+ * (読むだけ)。`{results: [{comp_id, read_date, vehicle_no, requested_at, started_at, finished_at, vehicle_cd,
+ * vehicle_name, points, sent, error?}]}`。一度も実行していない comp は comp_id 以外 null。
+ */
+export function handleVehicleLogBackfillStatus(request: Request, env: RelayWorkerEnv): Promise<Response> {
+  return tenantCompsLastRun(request, env, "/cron/vehicle-log-backfill/last", VEHICLE_LOG_BACKFILL_NEVER_RUN);
 }
 
 /**
