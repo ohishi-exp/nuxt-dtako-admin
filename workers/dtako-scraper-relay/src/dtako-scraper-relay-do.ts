@@ -660,6 +660,12 @@ import {
   type PrintDocsMemo,
 } from "./print-docs";
 import {
+  parseReadDate,
+  runAlcUploadRecent,
+  type AlcUploadRecentLastRun,
+  type AlcUploadRecentMemo,
+} from "./alc-upload-recent";
+import {
   registerPdf as netprintRegisterPdf,
   waitForReservation as netprintWaitForReservation,
 } from "./netprint-client";
@@ -784,6 +790,11 @@ export interface VehicleStateCronLastRun {
 const PRINT_DOCS_MEMO_KEY = "print_docs_sent";
 /** 直近 1 回の印刷用 PDF 取得の結末 (`vehicle_state_last_run` と同じ流儀で 1 件だけ)。 */
 const PRINT_DOCS_LAST_RUN_KEY = "print_docs_last_run";
+
+/** 読取日 1 日ぶんを今すぐ取り込む口 (Refs ippoan/alc-app#1214) の覚え (取り込めた運行NO、2 日で捨てる)。 */
+const ALC_UPLOAD_RECENT_MEMO_KEY = "alc_upload_recent_done";
+/** 同じ口の直近 1 回の結末 (`print_docs_last_run` と同じ流儀で 1 件だけ)。 */
+const ALC_UPLOAD_RECENT_LAST_RUN_KEY = "alc_upload_recent_last_run";
 
 /** 直近 1 回の DVR 取り込み cron の結末を置く DO storage のキー。
  * `driver_master_last_run` と同じ流儀で**1 件だけ**持つ (Refs #1094 の設計注意 8)。 */
@@ -1460,6 +1471,16 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     // role が admin / payroll のときだけ転送する) の 2 つ。
     if (url.pathname === "/cron/dtako/alc-upload-driver" && request.method === "POST") {
       return this.handleCronDtakoAlcUploadDriver(request);
+    }
+    // 読取日 1 日ぶんの運行を今すぐ alc へ取り込む (点呼簿の「運行を取り込む」、Refs ippoan/alc-app#1214)。
+    // キューに積んで**すぐ 202** を返す (取り込みは同じ会社のキューで直列)。
+    // 認証は index.ts の /kintai-relay/dtako-alc-upload-recent 側 (X-Alc-Proxy-Secret)。
+    if (url.pathname === "/cron/dtako/alc-upload-recent" && request.method === "POST") {
+      return this.handleCronDtakoAlcUploadRecent(request);
+    }
+    if (url.pathname === "/cron/dtako/alc-upload-recent/last" && request.method === "GET") {
+      const last = await this.ctx.storage.get<AlcUploadRecentLastRun>(ALC_UPLOAD_RECENT_LAST_RUN_KEY);
+      return Response.json({ last: last ?? null });
     }
     // NET780 生データを無人で 検索→ダウンロード→R2/D1 アーカイブする (Refs #760 の 26)。
     // 書き込みは R2 + D1 のアーカイブだけ (theearth 側は読むだけ)。同一 comp_id への
@@ -3910,6 +3931,16 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     items: DtakoAlcUploadItem[],
     sharedSecret: string,
   ): Promise<Response> {
+    return Response.json(await this.runDtakoAlcUploadBatchBody(account, items, sharedSecret));
+  }
+
+  /** `runDtakoAlcUploadBatch` の応答の中身。`runAlcUploadRecentJob` も結末を読むためにこれを直接呼ぶ
+   * (どちらも `scrapeQueue` の中。キューに積み直すと自分を待って止まる)。 */
+  private async runDtakoAlcUploadBatchBody(
+    account: DtakoAccountRaw,
+    items: DtakoAlcUploadItem[],
+    sharedSecret: string,
+  ) {
     const jobState = this.makeTheearthLoginJobState();
     const batch = await runBatchSequential(items, async (item, index) => {
       const unlockInfo: { unlocked: boolean | null; selfUnlocked: boolean | null } = {
@@ -4001,7 +4032,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
         theearth_kicked: jobState.logins.some((l) => l.kicked),
       }),
     );
-    return Response.json({
+    return {
       ok: true,
       comp_id: account.comp_id,
       results: batch.results,
@@ -4012,7 +4043,103 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       recalculate_pending: recalculatePending,
       theearth_logins: jobState.logins.length,
       theearth_kicked: jobState.logins.some((l) => l.kicked),
+    };
+  }
+
+  /**
+   * POST /cron/dtako/alc-upload-recent — body `{comp_id, read_date}` (Refs ippoan/alc-app#1214)。
+   * 読取日 `read_date` (JST の `YYYY-MM-DD`) の運行を全部、今すぐ alc へ取り込む。
+   * 点呼簿の「運行を取り込む」ボタンが押すので、**キューに積んで即 202 `{queued: true}`** を返す
+   * (theearth の同時ログイン制約で、取り込みは同じ会社のキューで直列。待たせない)。
+   * 受けた時点で結末の 1 件を「積んだ」状態 (`started_at: null`) で置き、status から見えるようにする。
+   * どの運行を取るか・覚え・数え方は `alc-upload-recent.ts`。
+   */
+  private async handleCronDtakoAlcUploadRecent(request: Request): Promise<Response> {
+    let body: { comp_id?: unknown; read_date?: unknown };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return Response.json({ error: "JSON body が必要です" }, { status: 400 });
+    }
+    const compId = typeof body.comp_id === "string" ? body.comp_id.trim() : "";
+    if (!compId) return Response.json({ error: "comp_id が必要です" }, { status: 400 });
+    const requestedAt = new Date();
+    const parsed = parseReadDate(body.read_date, requestedAt);
+    if ("error" in parsed) return Response.json({ error: parsed.error }, { status: 400 });
+
+    const account = await this.resolveAccount(compId);
+    if (!account) {
+      return Response.json({ error: `comp_id=${compId} が DTAKO_ACCOUNTS に見つかりません` }, { status: 500 });
+    }
+    const sharedSecret = await resolveSecret(this.env.INTERNAL_SHARED_SECRET);
+    if (!sharedSecret) {
+      return Response.json(
+        { error: "INTERNAL_SHARED_SECRET 未設定のため alc へ投入できません" },
+        { status: 503 },
+      );
+    }
+    const queued: AlcUploadRecentLastRun = {
+      comp_id: account.comp_id,
+      read_date: parsed.readDate,
+      requested_at: requestedAt.toISOString(),
+      started_at: null,
+      finished_at: null,
+      listed: null,
+      skipped: null,
+      uploaded: 0,
+      failed: 0,
+    };
+    await this.ctx.storage.put(ALC_UPLOAD_RECENT_LAST_RUN_KEY, queued);
+    this.ctx.waitUntil(
+      this.enqueueScrape(() => this.runAlcUploadRecentJob(account, queued, sharedSecret)).catch((err) => {
+        console.error(
+          JSON.stringify({
+            dtako_alc_upload_recent: "unexpected_error",
+            comp_id: account.comp_id,
+            error: describeUnknownError(err),
+          }),
+        );
+      }),
+    );
+    return Response.json({ queued: true }, { status: 202 });
+  }
+
+  /** 読取日 1 日ぶんの取り込みの本体 (`scrapeQueue` の直列化の中でだけ呼ばれる)。
+   * 履歴 (`recordCronScrapeHistory`)・通知・fold は書かない (`alc-upload-recent.ts` の module doc)。 */
+  private async runAlcUploadRecentJob(
+    account: DtakoAccountRaw,
+    queued: AlcUploadRecentLastRun,
+    sharedSecret: string,
+  ): Promise<void> {
+    const startedAt = new Date();
+    const running: AlcUploadRecentLastRun = { ...queued, started_at: startedAt.toISOString() };
+    await this.ctx.storage.put(ALC_UPLOAD_RECENT_LAST_RUN_KEY, running);
+    const jobState = this.makeTheearthLoginJobState();
+    const storedMemo = await this.ctx.storage.get<AlcUploadRecentMemo>(ALC_UPLOAD_RECENT_MEMO_KEY);
+    const result = await runAlcUploadRecent(
+      {
+        listOperations: (range) =>
+          this.withTheearthLoginSession(account, jobState, (jar) => fetchReadOperations(jar, range, range, fetch)),
+        uploadBatch: async (items) =>
+          (await this.runDtakoAlcUploadBatchBody(account, items, sharedSecret)).results,
+      },
+      queued.read_date,
+      startedAt,
+      storedMemo,
+    );
+    // 覚えは取り込めた分だけ増えている (失敗は覚えない)。
+    await this.ctx.storage.put(ALC_UPLOAD_RECENT_MEMO_KEY, result.memo);
+    const { memo: _memo, ...counts } = result;
+    const record: AlcUploadRecentLastRun = { ...running, finished_at: new Date().toISOString(), ...counts };
+    await this.ctx.storage.put(ALC_UPLOAD_RECENT_LAST_RUN_KEY, record);
+    // ログに運行NO は出さない (件数と文面だけ。文面は runAlcUploadRecent が伏せてある)。
+    const line = JSON.stringify({
+      dtako_alc_upload_recent: record.error === undefined ? "done" : "failed",
+      ...record,
+      theearth_logins: jobState.logins.length,
     });
+    if (record.error === undefined) console.log(line);
+    else console.error(line);
   }
 
   /** POST /cron/etc — body {user_id}。credential は DO 自身が ETC_ACCOUNTS
