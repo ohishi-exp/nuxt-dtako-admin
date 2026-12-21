@@ -652,6 +652,7 @@ import {
   fetchReadOperations,
   type BranchDailyReport,
 } from "./daily-report-preview";
+import { harvestEtcUsageReport } from "./theearth-report-client";
 import {
   PRINT_DOCS_ALC_PATH,
   runPrintDocs,
@@ -8275,6 +8276,11 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
         fetchOperations: (ranges) =>
           this.withTheearthLoginSession(account, jobState, (jar) =>
             fetchReadOperations(jar, ranges.readDate, ranges.window, fetch),
+          ),
+        // ETC の利用がある運行だけが F-NRS1030 の一覧に出る (0 件の運行は行が無い)。
+        fetchEtcOperationNos: (ranges) =>
+          this.withTheearthLoginSession(account, jobState, async (jar) =>
+            new Set((await harvestEtcUsageReport(jar, ranges.window)).map((r) => r.operationNo)),
           ),
         fetchPdf: (operation, kind) =>
           this.withTheearthLoginSession(account, jobState, (jar) =>

@@ -12,6 +12,7 @@ import {
   getSecondDriver,
   getWorkForm,
   harvestDailyOperationReport,
+  harvestEtcUsageReport,
   harvestDailyReport,
   parseExpenseMasters,
   recalculateExpense,
@@ -4021,6 +4022,48 @@ function nrsRowHtml(row: number, v: {
     <span id="${id("lblSSFuel1")}">30.0</span>`}
   `;
 }
+
+/** F-NRS1030 [ETC利用明細書] の行 (`ucDataSelect` 配下、値は架空)。 */
+function etcRowHtml(row: number, operationNo: string, workEnd: string): string {
+  const id = (field: string) => `MainContent_ucDataSelect_lstOperation_${field}_${row}`;
+  return `
+    <span id="${id("lblOperationNo")}">${operationNo}</span>
+    <span id="${id("lblStartDateTime")}">2026/12/21 6:00:00</span>
+    <span id="${id("lblWorkEndDateTime")}">${workEnd}</span>`;
+}
+
+describe("harvestEtcUsageReport (F-NRS1030)", () => {
+  const range = { from: "2026/12/21 11:30", to: "2026/12/21 13:00" };
+
+  it("reads the ucDataSelect rows of F-NRS1030 and keeps the window (他の一覧の行は拾わない)", async () => {
+    const jar = createCookieJar();
+    const calls: string[] = [];
+    const page = `<html><body><form>
+      <input type="hidden" id="__VIEWSTATE" name="__VIEWSTATE" value="VS-ETC" />
+      ${etcRowHtml(0, "E1", "12/21 12:50")}
+      ${etcRowHtml(1, "E2", "12/21 11:40")}
+      ${etcRowHtml(2, "E-OLD", "12/21 11:00")}
+      ${reportRowHtml(0, { operationNo: "DES", workEndDateTime: "12/21 12:00" })}
+    </form></body></html>`;
+    const fetchImpl = (async (url: unknown) => {
+      calls.push(String(url));
+      return html(page);
+    }) as FetchLike;
+    const rows = await harvestEtcUsageReport(jar, range, fetchImpl);
+    expect(rows.map((r) => r.operationNo)).toEqual(["E1", "E2"]);
+    expect(rows[0]).toEqual({
+      operationNo: "E1",
+      startDateTime: "2026/12/21 6:00:00",
+      workEndDateTime: "2026/12/21 12:50",
+    });
+    expect(calls).toEqual(["https://theearth-np.com/F-NRS1030[ETCUsageReport].aspx"]);
+  });
+
+  it("rejects a malformed range before any fetch (既定引数の分岐もここで通す)", async () => {
+    const jar = createCookieJar();
+    await expect(harvestEtcUsageReport(jar, { from: "bad", to: range.to })).rejects.toThrow(ReportParamError);
+  });
+});
 
 describe("harvestDailyOperationReport (F-NRS1010)", () => {
   const range = { from: "2026/07/01 00:00", to: "2026/07/01 23:59" };

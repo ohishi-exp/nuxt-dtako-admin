@@ -280,22 +280,6 @@ export function parsePreviewDocumentUrl(html: string): string | null {
   return html.match(/window\.open\('(F-GRS0010\[PreviewDocument\][^']*)'\)/)?.[1] ?? null;
 }
 
-/**
- * プレビュー応答の startup script に載った「該当データがありません」系のメッセージを拾う。
- *
- * theearth はデータが無いとき帳票 URL を出さず、`DispMsg('該当データがありません。')` を
- * 返す (F-ERS2010 で実測。theearth-venus skill の『拘束時間管理表』節)。ETC 利用が 0 件の
- * 運行の ETC 明細もこの形になる見込み — **0 件の運行では未実測** (#1191。直近の運行が
- * どれも高速を使っていて引けなかった)。拾えなければ null (呼び手は「帳票 URL が無い」で
- * loud fail する = 黙って「なし」に倒さない)。
- */
-export function parseNoDataMessage(html: string): string | null {
-  for (const m of html.matchAll(/(?:DispMsg|NpMsg\w*|alert)\(\s*'([^']*)'/g)) {
-    if (/該当|データがありません|対象.*ありません/.test(m[1])) return m[1];
-  }
-  return null;
-}
-
 // ---------------------------------------------------------------------------
 // PDF 取得
 // ---------------------------------------------------------------------------
@@ -354,17 +338,16 @@ export async function fetchDailyReportPdf(
   timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
   poll: DailyReportPdfPollOptions = {},
 ): Promise<Uint8Array> {
-  const pdf = await fetchPreviewReportPdf(NRS_DAILY_REPORT_PAGE, jar, params, fetchImpl, timeoutMs, poll, false);
-  // allowNoData=false なので null にはならない (帳票 URL が無ければ投げている)。
-  return pdf as Uint8Array;
+  return fetchPreviewReportPdf(NRS_DAILY_REPORT_PAGE, jar, params, fetchImpl, timeoutMs, poll);
 }
 
 /**
  * 対象運行ぶんの公式「ETC利用明細書」(F-NRS1030) の PDF を取る (Refs ippoan/alc-app#1191)。
  * 経路は `fetchDailyReportPdf` と同じ (ページだけ違う)。
  *
- * **theearth が「該当データがありません」を返したら null** (ETC 利用が 0 件の運行 —
- * 送るものが無い)。帳票 URL もメッセージも無い応答は投げる。
+ * **ETC の利用がある運行にだけ呼ぶ。** ETC 利用 0 件の運行は F-NRS1030 の一覧に行が出ない
+ * (`harvestEtcUsageReport` で先に分ける)。そうした運行を選んだときの応答は未実測なので、
+ * 帳票 URL が無ければ他の帳票と同じく投げる。
  */
 export async function fetchEtcUsageReportPdf(
   jar: CookieJar,
@@ -372,8 +355,8 @@ export async function fetchEtcUsageReportPdf(
   fetchImpl: FetchLike = fetch,
   timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
   poll: DailyReportPdfPollOptions = {},
-): Promise<Uint8Array | null> {
-  return fetchPreviewReportPdf(NRS_ETC_USAGE_REPORT_PAGE, jar, params, fetchImpl, timeoutMs, poll, true);
+): Promise<Uint8Array> {
+  return fetchPreviewReportPdf(NRS_ETC_USAGE_REPORT_PAGE, jar, params, fetchImpl, timeoutMs, poll);
 }
 
 async function fetchPreviewReportPdf(
@@ -383,8 +366,7 @@ async function fetchPreviewReportPdf(
   fetchImpl: FetchLike,
   timeoutMs: number,
   poll: DailyReportPdfPollOptions,
-  allowNoData: boolean,
-): Promise<Uint8Array | null> {
+): Promise<Uint8Array> {
   if (params.rows.length === 0) {
     throw new ReportParamError(`${page.label} PDF の対象運行が 0 件です`);
   }
@@ -433,7 +415,6 @@ async function fetchPreviewReportPdf(
   }
   const documentUrl = parsePreviewDocumentUrl(previewHtml);
   if (!documentUrl) {
-    if (allowNoData && parseNoDataMessage(previewHtml) !== null) return null;
     throw new TheearthClientError(
       `${page.label}のプレビュー応答に帳票 URL (F-GRS0010) がありません (対象 ${params.rows.length} 件) — ` +
         "運行の選択がサーバに届いていない可能性があります",

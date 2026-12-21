@@ -1579,6 +1579,10 @@ export interface DailyReportRow {
 const DES_ROW_ID_PREFIX = "MainContent_lstOperation_";
 /** F-NRS1010 [運転日報] の行 id prefix (`T1_` あり)。 */
 const NRS_ROW_ID_PREFIX = "MainContent_T1_lstOperation_";
+/** F-NRS1030 [ETC利用明細書] の一覧 (F-VOS3020 と同じ `ucDataSelect` ユーザーコントロール)。 */
+const ETC_USAGE_REPORT_PATH = "/F-NRS1030[ETCUsageReport].aspx";
+/** F-NRS1030 の行 id prefix。 */
+const ETC_ROW_ID_PREFIX = "MainContent_ucDataSelect_lstOperation_";
 
 function extractReportCell(html: string, prefix: string, field: string, row: number): string | null {
   const m = html.match(new RegExp(`id="${prefix}${field}_${row}"[^>]*>([\\s\\S]*?)</span>`));
@@ -1897,6 +1901,37 @@ export async function harvestDailyOperationReport(
     fetchImpl,
     timeoutMs,
     initialHtml,
+  );
+}
+
+/** F-NRS1030 の行は運行No・開始日時・退社日時だけ読む (ETC の有無の判定にしか使わない)。 */
+export type EtcUsageReportRow = GridRowBase;
+
+/**
+ * F-NRS1030 [ETC利用明細書] の一覧を `range` (退社日時 = 読取日時) で収集する
+ * (Refs ippoan/alc-app#1191)。
+ *
+ * **この一覧には ETC の利用がある運行しか出ない** (ETC 利用 0 件の運行は行そのものが無い —
+ * 2026-12-21 オーナー確認)。印刷用 PDF の取得はこれで「ETC 明細を作る運行か」を決め、
+ * 一覧に無い運行にはプレビューを打たない。ページャ・降順の検証・重複排除は
+ * `harvestDailyReport` と同じ `harvestGrid`。
+ */
+export async function harvestEtcUsageReport(
+  jar: CookieJar,
+  range: HarvestRange,
+  fetchImpl: FetchLike = fetch,
+  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+): Promise<EtcUsageReportRow[]> {
+  return harvestGrid(
+    jar,
+    range,
+    {
+      path: ETC_USAGE_REPORT_PATH,
+      parseRows: (html) => scanGridRows(html, ETC_ROW_ID_PREFIX, (_i, base) => base),
+      label: "harvestEtcUsageReport",
+    },
+    fetchImpl,
+    timeoutMs,
   );
 }
 

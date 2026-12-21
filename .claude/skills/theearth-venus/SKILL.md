@@ -856,7 +856,8 @@ Worker 実装は「PageLoad を再現するのではなく、実ブラウザと�
 ## ETC利用明細書 F-NRS1030[ETCUsageReport] の PDF 取得 (2026-12-21 実機確定、Refs ippoan/alc-app#1191)
 
 > consumer: `workers/dtako-scraper-relay/src/daily-report-preview.ts`
-> (`fetchEtcUsageReportPdf`。運転日報 F-NRS1010 の `fetchDailyReportPdf` と経路を共用)。
+> (`fetchEtcUsageReportPdf`。運転日報 F-NRS1010 の `fetchDailyReportPdf` と経路を共用) と
+> `theearth-report-client.ts` (`harvestEtcUsageReport` — 一覧)。
 > 10 分 tick で読取済み運行に回すのは `print-docs.ts` (`runPrintDocs`)
 
 - **一覧は F-VOS3020 と同じ `ucDataSelect` ユーザーコントロール**。行 id は
@@ -874,9 +875,10 @@ Worker 実装は「PageLoad を再現するのではなく、実ブラウザと�
   `application/pdf`、プレビュー postback は約 1 秒
 - **期間の入力はページに無い** — 選択した運行No で解決される。設定画面 F-NRS1031[ETCUsageReportConfig]
   (合計欄・認証欄・往復別合計の表示) にも、ETC 利用 0 件の運行の扱いの設定は無い
-- **未実測**: ETC 利用が 0 件の運行で何が返るか (`該当データがありません` の DispMsg か、空の帳票か)。
-  直近の運行がどれも高速を使っていて引けなかった。`fetchEtcUsageReportPdf` は前者なら null
-  (送らない)、後者なら空の帳票をそのまま返す
+- **★ 一覧には ETC の利用がある運行しか出ない** (ETC 利用 0 件の運行は行そのものが無い。2026-12-21
+  オーナー確認)。運転日報 (F-DES1010 / F-NRS1010) にはある運行が、ここには出ない。
+  ⇒ 「ETC 明細を作る運行か」は一覧に行があるかで決める (`harvestEtcUsageReport` で窓の分を集め、
+  無い運行にはプレビューを打たない)。**0 件の運行を選んでプレビューしたときの応答は未実測**
 - 帳票 PDF の後ろに HTML が付くことがある (F-NRS1010 で実測 934B)。プリンターへ直送する経路では
   `print-docs.ts` の `trimPdfTrailer` で最後の `%%EOF` までに切っている
 

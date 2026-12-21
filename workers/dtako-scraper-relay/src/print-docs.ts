@@ -240,7 +240,7 @@ export interface PrintDocsCronLastRun {
   pending: number | null;
   /** 送れた数。 */
   sent: number;
-  /** 帳票が出ず送るものが無かった数 (ETC 利用 0 件)。 */
+  /** ETC 利用 0 件で送るものが無かった数 (F-NRS1030 の一覧に行が無い)。 */
   none: number;
   /** 取得か送信に失敗した数 (次の tick でやり直す)。 */
   failed: number;
@@ -254,8 +254,13 @@ export interface PrintDocsCronLastRun {
 export interface PrintDocsDeps {
   /** 読取日を上書きして、退社日時が窓に入る運行を返す。 */
   fetchOperations(ranges: PrintDocsRanges): Promise<PrintDocOperation[]>;
-  /** 1 運行 1 種類の PDF。null = 帳票が出ない (送るものが無い)。 */
-  fetchPdf(operation: PrintDocOperation, kind: PrintDocKind): Promise<Uint8Array | null>;
+  /**
+   * 窓の中で ETC の利用がある運行の運行No (F-NRS1030 の一覧)。**一覧に無い運行は ETC 利用 0 件**
+   * (行そのものが出ない)。ETC を送る候補があるときだけ、1 回だけ呼ぶ。
+   */
+  fetchEtcOperationNos(ranges: PrintDocsRanges): Promise<Set<string>>;
+  /** 1 運行 1 種類の PDF。 */
+  fetchPdf(operation: PrintDocOperation, kind: PrintDocKind): Promise<Uint8Array>;
   /** alc へ送る。失敗は投げる。 */
   send(body: string): Promise<void>;
 }
@@ -321,17 +326,26 @@ export async function runPrintDocs(
 
   const batch = pending.slice(0, PRINT_DOCS_MAX_PER_TICK);
   result.deferred = pending.length - batch.length;
+  const ranges = printDocsRanges(now);
+  // ETC の有無は一覧 1 回で決める (候補が無い回は theearth に聞かない)。一覧の失敗は
+  // ETC の候補だけを失敗に数える (日報は続ける)。
+  let etcList: Promise<Set<string>> | undefined;
+  const hasEtc = async (operation: PrintDocOperation): Promise<boolean> => {
+    etcList ??= deps.fetchEtcOperationNos(ranges).catch((err: unknown) => {
+      throw new Error(`ETC 利用明細書の一覧 (F-NRS1030) を取れませんでした: ${describe(err)}`);
+    });
+    return (await etcList).has(operation.operationNo);
+  };
   for (let i = 0; i < batch.length; i++) {
     const { operation, kind } = batch[i];
     // body (PDF の検査・base64 化を含む) までを「取得」とみなす。ここでの失敗は
     // その 1 件だけ次の tick へ回し、残りは続ける。
     let body: string | null;
     try {
-      const pdf = await deps.fetchPdf(operation, kind);
       body =
-        pdf === null
+        kind === "etc" && !(await hasEtc(operation))
           ? null
-          : buildPrintDocBody(operation, kind, trimPdfTrailer(pdf));
+          : buildPrintDocBody(operation, kind, trimPdfTrailer(await deps.fetchPdf(operation, kind)));
     } catch (err) {
       result.failed++;
       result.error ??= `${kind} の PDF を取れませんでした (${i + 1} 件目): ${describe(err)}`;
