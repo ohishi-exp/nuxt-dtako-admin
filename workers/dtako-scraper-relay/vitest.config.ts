@@ -89,6 +89,7 @@ export default defineConfig({
         'src/netprint-client.ts',
         'src/daily-report-preview.ts',
         'src/print-docs.ts',
+        'src/alc-upload-recent.ts',
         'src/netprint-cron.ts',
         'src/kosoku-daily.ts',
         'src/scrape-alert.ts',
