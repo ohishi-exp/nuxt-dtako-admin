@@ -160,6 +160,7 @@ describe("runPrintDocs", () => {
     return {
       sent,
       fetchOperations: vi.fn(async () => [op()]),
+      fetchEtcOperationNos: vi.fn(async () => new Set([op().operationNo])),
       fetchPdf: vi.fn(async () => PDF_WITH_TRAILER),
       send: vi.fn(async (body: string) => {
         sent.push(body);
@@ -190,12 +191,45 @@ describe("runPrintDocs", () => {
     expect(second).toMatchObject({ pending: 0, sent: 0 });
   });
 
-  it("帳票が出ない (null) は送らずに none として覚える", async () => {
-    const d = deps({ fetchPdf: vi.fn(async (_o, kind) => (kind === "etc" ? null : PDF_WITH_TRAILER)) });
+  it("★ ETC 明細の一覧 (F-NRS1030) に無い運行は ETC 利用 0 件 — プレビューを打たず none として覚える", async () => {
+    const d = deps({ fetchEtcOperationNos: vi.fn(async () => new Set<string>()) });
     const result = await runPrintDocs(d, now, undefined);
-    expect(d.sent).toHaveLength(1);
+    expect(d.sent.map((b) => JSON.parse(b).kind)).toEqual(["daily"]);
+    expect(d.fetchPdf).toHaveBeenCalledTimes(1);
+    expect(d.fetchPdf).toHaveBeenCalledWith(expect.anything(), "daily");
     expect(result).toMatchObject({ sent: 1, none: 1 });
     expect(result.memo["2612210612340000009999:etc"]).toEqual({ at: now.toISOString(), result: "none" });
+  });
+
+  it("ETC の一覧は 1 回だけ引き (窓を渡す)、ETC の候補が無い回は引かない", async () => {
+    const ops = [op({ operationNo: "1".repeat(22) }), op({ operationNo: "2".repeat(22) })];
+    const d = deps({
+      fetchOperations: vi.fn(async () => ops),
+      fetchEtcOperationNos: vi.fn(async () => new Set(["1".repeat(22)])),
+    });
+    const result = await runPrintDocs(d, now, undefined);
+    expect(d.fetchEtcOperationNos).toHaveBeenCalledTimes(1);
+    expect(d.fetchEtcOperationNos).toHaveBeenCalledWith(printDocsRanges(now));
+    expect(result).toMatchObject({ sent: 3, none: 1 });
+
+    // 2 回目: ETC はどれも覚えにあり、日報だけ新しい運行 → 一覧は引かない
+    const d2 = deps({ fetchOperations: vi.fn(async () => ops) });
+    const memo = { ...result.memo }
+    delete memo[memoKey("2".repeat(22), "daily")];
+    await runPrintDocs(d2, now, memo);
+    expect(d2.fetchEtcOperationNos).not.toHaveBeenCalled();
+    expect(d2.sent.map((b) => JSON.parse(b).kind)).toEqual(["daily"]);
+  });
+
+  it("ETC の一覧が取れなければ ETC だけ失敗に数え、日報は送る (覚えない)", async () => {
+    const d = deps({ fetchEtcOperationNos: vi.fn(async () => Promise.reject("theearth 500")) });
+    const result = await runPrintDocs(d, now, undefined);
+    expect(d.sent.map((b) => JSON.parse(b).kind)).toEqual(["daily"]);
+    expect(result).toMatchObject({ sent: 1, none: 0, failed: 1 });
+    expect(result.error).toBe(
+      "etc の PDF を取れませんでした (2 件目): ETC 利用明細書の一覧 (F-NRS1030) を取れませんでした: theearth 500",
+    );
+    expect(result.memo["2612210612340000009999:etc"]).toBeUndefined();
   });
 
   it("一覧が取れなければ何も送らず error (覚えはそのまま)", async () => {
@@ -245,7 +279,10 @@ describe("runPrintDocs", () => {
     const ops = Array.from({ length: PRINT_DOCS_MAX_PER_TICK }, (_, i) =>
       op({ operationNo: String(i).padStart(22, "0") }),
     );
-    const d = deps({ fetchOperations: vi.fn(async () => ops) });
+    const d = deps({
+      fetchOperations: vi.fn(async () => ops),
+      fetchEtcOperationNos: vi.fn(async () => new Set(ops.map((o) => o.operationNo))),
+    });
     const result = await runPrintDocs(d, now, undefined);
     expect(result).toMatchObject({
       pending: PRINT_DOCS_MAX_PER_TICK * 2,

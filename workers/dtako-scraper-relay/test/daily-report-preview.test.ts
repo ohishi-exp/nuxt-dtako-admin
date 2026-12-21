@@ -5,7 +5,6 @@ import {
   fetchBranchDailyReport,
   fetchDailyReportPdf,
   fetchEtcUsageReportPdf,
-  parseNoDataMessage,
   parsePreviewDocumentUrl,
   PREVIEW_POLL_INTERVAL_MS,
   PREVIEW_TIMEOUT_MS,
@@ -519,7 +518,7 @@ describe("fetchEtcUsageReportPdf", () => {
   const ROW = [{ operationNo: "2612150655470000001234", startDateTime: "2026/12/15 6:55:47" }];
 
   /** F-NRS1030 の form (実 DOM: `ucDataSelect` 配下。hidden の id は F-NRS1010 と同じ)。 */
-  function etcFormHtml(previewId = "MainContent_btnPreview"): string {
+  function etcFormHtml(): string {
     const hidden = (id: string): string =>
       `<input type="text" id="${id}" name="ctl00$MainContent$ucDataSelect$${id}" class="none" />`;
     return `<html><body><form>
@@ -529,7 +528,7 @@ describe("fetchEtcUsageReportPdf", () => {
       ${hidden("txtStartDateTime")}
       ${hidden("txtCurrentID")}
       ${hidden("txtIndex")}
-      <input type="submit" name="ctl00$MainContent$btnPreview" value="プレビュー" id="${previewId}" class="ButtonBlue" />
+      <input type="submit" name="ctl00$MainContent$btnPreview" value="プレビュー" id="MainContent_btnPreview" class="ButtonBlue" />
     </form></body></html>`;
   }
 
@@ -565,20 +564,7 @@ window.open('F-GRS0010[PreviewDocument].aspx?title=E T C 利 用 明 細 書&fil
     expect(calls[2].url).toContain("fileName=20261221130620");
   });
 
-  it("returns null when theearth says 該当データがありません (ETC 利用 0 件 = 送るものが無い)", async () => {
-    const jar = createCookieJar();
-    let call = 0;
-    const fetchImpl = (async () => {
-      call += 1;
-      return call === 1
-        ? html(etcFormHtml())
-        : html(`<script>DispMsg('該当データがありません。');</script>`);
-    }) as FetchLike;
-    await expect(fetchEtcUsageReportPdf(jar, { rows: ROW }, fetchImpl)).resolves.toBeNull();
-    expect(call).toBe(2);
-  });
-
-  it("still loud-fails when there is neither a 帳票 URL nor a 該当データ message", async () => {
+  it("loud-fails when the response carries no 帳票 URL (ETC 0 件の運行は呼ぶ前に一覧で分ける)", async () => {
     const jar = createCookieJar();
     let call = 0;
     const fetchImpl = (async () => {
@@ -587,20 +573,6 @@ window.open('F-GRS0010[PreviewDocument].aspx?title=E T C 利 用 明 細 書&fil
     }) as FetchLike;
     await expect(fetchEtcUsageReportPdf(jar, { rows: ROW }, fetchImpl)).rejects.toThrow(
       /ETC利用明細書のプレビュー応答に帳票 URL \(F-GRS0010\) がありません \(対象 1 件\)/,
-    );
-  });
-
-  it("the 運転日報 page never maps a 該当データ message to null (日報は必ず出る)", async () => {
-    const jar = createCookieJar();
-    let call = 0;
-    const fetchImpl = (async () => {
-      call += 1;
-      return call === 1
-        ? html(etcFormHtml("MainContent_Button3"))
-        : html(`<script>DispMsg('該当データがありません。');</script>`);
-    }) as FetchLike;
-    await expect(fetchDailyReportPdf(jar, { rows: ROW }, fetchImpl)).rejects.toThrow(
-      /運転日報のプレビュー応答に帳票 URL/,
     );
   });
 
@@ -614,20 +586,5 @@ window.open('F-GRS0010[PreviewDocument].aspx?title=E T C 利 用 明 細 書&fil
     vi.stubGlobal("fetch", fetchMock);
     await expect(fetchEtcUsageReportPdf(jar, { rows: ROW })).resolves.toBeInstanceOf(Uint8Array);
     expect(fetchMock).toHaveBeenCalledTimes(3);
-  });
-});
-
-describe("parseNoDataMessage", () => {
-  it("picks the 該当データ message from DispMsg / NpMsg* / alert", () => {
-    expect(parseNoDataMessage(`DispMsg('該当データがありません。')`)).toBe("該当データがありません。");
-    expect(parseNoDataMessage(`NpMsgOk( '出力するデータがありません', '', 'info')`)).toBe(
-      "出力するデータがありません",
-    );
-    expect(parseNoDataMessage(`alert('対象の運行がありません')`)).toBe("対象の運行がありません");
-  });
-
-  it("ignores other messages and pages without one", () => {
-    expect(parseNoDataMessage(`DispMsg('処理が完了しました。')`)).toBeNull();
-    expect(parseNoDataMessage("<html></html>")).toBeNull();
   });
 });

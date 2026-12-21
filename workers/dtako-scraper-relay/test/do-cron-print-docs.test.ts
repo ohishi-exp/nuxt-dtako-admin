@@ -22,6 +22,11 @@ vi.mock('../src/daily-report-preview', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/daily-report-preview')>()),
   ...preview,
 }))
+const reportClient = vi.hoisted(() => ({ harvestEtcUsageReport: vi.fn() }))
+vi.mock('../src/theearth-report-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/theearth-report-client')>()),
+  ...reportClient,
+}))
 
 import type { AlcTenantDataInput, AlcTenantDataResult } from '../src/alc-tenant-rpc'
 import { DtakoScraperRelayDO } from '../src/dtako-scraper-relay-do'
@@ -34,7 +39,8 @@ import type { PrintDocsCronLastRun } from '../src/print-docs'
  * 1. `AUTH_WORKER_RPC` が無ければ theearth に触らず 503 (fail-closed)
  * 2. **書き先 tenant が `DTAKO_ACCOUNTS` 由来** (body の tenant_id は読まない)
  * 3. 覚え・直近の結末が DO storage に残り、次の回は送った分を取りに行かない
- * 4. 日報と ETC と一覧が **1 回のログイン**を使い回す (theearth は同時ログインを許さない)
+ * 4. 日報と ETC と 2 つの一覧が **1 回のログイン**を使い回す (theearth は同時ログインを許さない)
+ * 6. ETC 明細の一覧 (F-NRS1030) に無い運行は ETC を取りに行かない
  * 5. 送信失敗の回は `last_success_at` を前回のまま持ち回る
  */
 
@@ -132,6 +138,7 @@ beforeEach(() => {
   preview.fetchReadOperations.mockReset().mockResolvedValue([row()])
   preview.fetchDailyReportPdf.mockReset().mockResolvedValue(PDF)
   preview.fetchEtcUsageReportPdf.mockReset().mockResolvedValue(PDF)
+  reportClient.harvestEtcUsageReport.mockReset().mockResolvedValue([row()])
 })
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -212,6 +219,19 @@ describe('/cron/print-docs — 送信', () => {
     expect(last.error).toMatch(/送れませんでした .*\(404\)/)
     expect(last.last_success_at).toBe(firstSuccess)
     expect(Object.keys(stored.get('print_docs_sent') as object)).toHaveLength(2)
+  })
+
+  it('★ ETC 明細の一覧に無い運行は ETC を取りに行かず none (一覧には窓を渡す)', async () => {
+    stubLogin()
+    reportClient.harvestEtcUsageReport.mockResolvedValue([])
+    const { relay, rpcCalls, stored } = makeDO([OK])
+    const res = await handle(relay, cron({ comp_id: COMP_ID }))
+    expect(res.status).toBe(200)
+    expect(rpcCalls.map((c) => JSON.parse(c.body ?? '{}').kind)).toEqual(['daily'])
+    expect(preview.fetchEtcUsageReportPdf).not.toHaveBeenCalled()
+    const [, window] = reportClient.harvestEtcUsageReport.mock.calls[0]
+    expect(window).toEqual(preview.fetchReadOperations.mock.calls[0][2])
+    expect(stored.get('print_docs_last_run')).toMatchObject({ sent: 1, none: 1, ok: true })
   })
 
   it('まだ一度も回っていなければ last は null', async () => {
