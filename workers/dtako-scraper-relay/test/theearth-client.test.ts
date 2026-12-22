@@ -1340,4 +1340,29 @@ describe('assertNotLoginPage (ログイン画面への 302 / 200 のログイン
     const page = '<input id="__VIEWSTATE" value="v" /><a href="F-OES1010[Login].aspx">ログアウト</a>'
     expect(() => assertNotLoginPage(new Response(null, { status: 200 }), page, msg)).not.toThrow()
   })
+
+  // 2026-12-22 の原本の形: ログイン直後にセッションの言語設定が消え、InitializeCulture で落ちる
+  const cultureLost =
+    '<title>キーを Null にすることはできません。</title>[ArgumentNullException: ...]' +
+    ' TerraWebSystem.GeneralCsv.InitializeCulture() in F-NOS3010[GeneralCsv].aspx.cs:96'
+
+  it('throws VenusSessionExpiredError on the 500 whose session culture is lost', () => {
+    expect(() => assertNotLoginPage(new Response(null, { status: 500 }), cultureLost, msg)).toThrow(
+      VenusSessionExpiredError,
+    )
+  })
+
+  it('does not treat other 500s as session loss', () => {
+    const at = (status: number, body: string) => () => assertNotLoginPage(new Response(null, { status }), body, msg)
+    expect(at(500, 'ArgumentNullException at Page_Load()')).not.toThrow()
+    expect(at(500, 'InitializeCulture()')).not.toThrow()
+    expect(at(200, cultureLost)).not.toThrow()
+  })
+
+  it('downloadCsvZip surfaces the lost-session 500 as VenusSessionExpiredError (not a missing form element)', async () => {
+    const fetchImpl = sequenceFetch([new Response(cultureLost, { status: 500 })])
+    await expect(
+      downloadCsvZip(createCookieJar(), { startDate: '2026-12-22', endDate: '2026-12-22' }, fetchImpl),
+    ).rejects.toBeInstanceOf(VenusSessionExpiredError)
+  })
 })

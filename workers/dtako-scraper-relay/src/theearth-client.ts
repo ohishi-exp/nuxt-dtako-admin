@@ -483,11 +483,23 @@ export function redirectsToLogin(res: Pick<Response, "status" | "headers">): boo
   return (res.headers.get("location") ?? "").includes("F-OES1010");
 }
 
+/** 応答が「セッションの中身 (言語設定) が消えた」ときの ASP.NET の 500 か。
+ *
+ * theearth の各ページは `InitializeCulture()` でセッションから言語を読む。ログイン直後に中身が
+ * 消えていると、ログイン画面へ転送されずに `ArgumentNullException` の 500 が返り、「CSV フォームの
+ * 要素 (id=rdoSelect1) が見つかりません」に化けていた (comp 75700192 の 2026-12-17 / 12-22 の日次
+ * cron。12-17 は後の取り直しで成功)。ページの処理が始まる前に落ちるので、やり直しても二重処理に
+ * ならない。他の 500 はセッション切れと決め付けない。 */
+export function isSessionCultureLost(res: Pick<Response, "status">, html: string): boolean {
+  return res.status === 500 && html.includes("ArgumentNullException") && html.includes("InitializeCulture()");
+}
+
 /** セッション切れでログイン画面に戻されていたら `VenusSessionExpiredError(message)` を投げる。
  *
  * ログイン画面への 302 ([`redirectsToLogin`]) と 200 のログインフォーム ([`hasLoginForm`]) の
  * 両方を見る。302 は `res.ok === false` なので、`!res.ok` の throw より**前**に呼ぶこと
- * (後ろだと generic error で先に落ち、張り直しの対象にならない)。 */
+ * (後ろだと generic error で先に落ち、張り直しの対象にならない)。
+ * セッションの中身が消えた 500 ([`isSessionCultureLost`]) も同じ扱いにする。 */
 export function assertNotLoginPage(
   res: Pick<Response, "status" | "headers">,
   html: string,
@@ -495,6 +507,9 @@ export function assertNotLoginPage(
 ): void {
   if (redirectsToLogin(res) || hasLoginForm(html)) {
     throw new VenusSessionExpiredError(message);
+  }
+  if (isSessionCultureLost(res, html)) {
+    throw new VenusSessionExpiredError("theearth が 500 を返しました — セッションの中身 (言語設定) が消えています");
   }
 }
 
