@@ -329,7 +329,7 @@ async function importCarMaster() {
     const res = await $fetch<{ imported: number, added: string[], removed: string[] }>('/restraint-api/kintai/vehicle-master', { method: 'POST', headers })
     const cds = (label: string, list: string[]) => list.length > 0 ? ` / ${label} ${list.length} 台: ${list.join('・')}` : ''
     carMasterMessage.value = `車両マスタを取り込みました (${res.imported} 台${cds('増えた車輌CD', res.added)}${cds('無くなった車輌CD', res.removed)})`
-    await reloadRowsAfterWrite()
+    await refresh() // 誤差一覧の「車輌CD なし」も消えるように、一覧ごと読み直す
   }
   catch (e) {
     carMasterError.value = describeCaughtError(e, 'もう一度押してください')
@@ -596,11 +596,14 @@ function reloadStartAfterLink(start: FuelStart) {
 }
 
 /**
- * 開いたとき・「再読み込み」で誤差一覧を作る。作っている最中は重ねない (途中の結果が混ざる)。
+ * 開いたとき・「再読み込み」・車両マスタの取り込みの後に誤差一覧を作る。作っている最中は重ねず (途中の結果が混ざる)、
+ * 終わってからもう 1 回作る (先に読んだ start が古いまま残らないように)。
  * どちらも覚えた表は空なので読み直しを強いない (上の表と同じ start の読み込みを 1 本にまとめる)
  */
+let rebuildDiffListAgain = false
 function autoBuildDiffList() {
-  if (starts.value.length > 0 && !diffListLoading.value) void buildDiffList(false)
+  if (diffListLoading.value) rebuildDiffListAgain = true
+  else if (starts.value.length > 0) void buildDiffList(false)
 }
 
 /** `force`: 覚えた表を使わず読み直す。既定は「作り直す」(2 回目以降) のとき (再取り込み・紐づけなど裏で変わった分を拾う) */
@@ -634,6 +637,10 @@ async function buildDiffList(force = diffList.value !== null) {
   }
   finally {
     diffListLoading.value = false
+    if (rebuildDiffListAgain) {
+      rebuildDiffListAgain = false
+      autoBuildDiffList()
+    }
   }
 }
 
