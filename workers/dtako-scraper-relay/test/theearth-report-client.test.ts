@@ -179,6 +179,15 @@ const OPE_NO = "2231234567890123456789";
 const START_OPE = "2026/07/07 10:00:00";
 
 describe("getExpenseForm", () => {
+  it("セッションの中身が消えた 500 (InitializeCulture) はセッション切れにする", async () => {
+    const lost = new Response("ArgumentNullException ... InitializeCulture()", { status: 500 });
+    await expect(getExpenseForm(createCookieJar(), OPE_NO, START_OPE, sequenceFetch([lost]))).rejects.toBeInstanceOf(VenusSessionExpiredError);
+  });
+
+  it("編集ロック中の空ページは「給油 0 件」にせず、ロックだと分かるエラーにする", async () => {
+    await expect(getExpenseForm(createCookieJar(), OPE_NO, START_OPE, sequenceFetch([html(WORK_LOCKED_HTML)]))).rejects.toThrow("編集ロック中");
+  });
+
   it("parses fuel rows from the expense edit page", async () => {
     const jar = createCookieJar();
     const fetchImpl = sequenceFetch([html(expenseFormHtml({ rows: 2 }))]);
@@ -3826,6 +3835,10 @@ describe("addFuelRow", () => {
       ${tpl}
     </form></body></html>`;
   }
+
+  it("編集ロック中は「新規行ボタンが見つかりません」ではなくロックのエラーにする", async () => {
+    await expect(addFuelRow(createCookieJar(), baseParams, sequenceFetch([html(WORK_LOCKED_HTML)]))).rejects.toThrow("編集ロック中");
+  });
 
   it("posts the template fields with btnInsertButton (ctrl-indexed name form)", async () => {
     const bodies: string[] = [];

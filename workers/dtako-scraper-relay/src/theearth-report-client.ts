@@ -293,16 +293,7 @@ export async function getExpenseForm(
   validateOpeNo(opeNo);
   validateStartOpe(startOpe);
   const url = buildOperationExpenseUrl(opeNo, startOpe);
-  const res = await fetchWithJar(jar, url, { method: "GET" }, fetchImpl, timeoutMs);
-  const html = await res.text();
-  assertNotLoginPage(
-    res,
-    html,
-    "経費入力ページがログイン画面を返しました — theearth セッションが切れています",
-  );
-  if (!res.ok) {
-    throw new TheearthClientError(`経費入力ページの取得が HTTP ${res.status} を返しました`);
-  }
+  const html = await fetchEditPageHtml(jar, url, "経費入力ページ", fetchImpl, timeoutMs);
   assertEditPageMatchesOperation(html, opeNo, "経費入力ページ");
   const fuelRows = parseFuelRows(html);
   if (fuelRows.length === 0) {
@@ -722,7 +713,7 @@ export async function releaseLoadedOperation(
   }
 }
 
-/** GET → HTTP ステータス / ログインリダイレクト検査、の共通ヘルパ (F-DES1011/
+/** GET → HTTP ステータス / ログインリダイレクト / 編集ロックの検査、の共通ヘルパ (F-DES1011/
  * 1012/1013 の各編集ページで同一パターン)。 */
 async function fetchEditPageHtml(
   jar: CookieJar,
@@ -741,6 +732,7 @@ async function fetchEditPageHtml(
     html,
     `${pageLabel}がログイン画面を返しました — theearth セッションが切れています`,
   );
+  assertEditPageNotLocked(html);
   return html;
 }
 
@@ -882,7 +874,6 @@ async function recalculateByScore(
 
   const html = await fetchEditPageHtml(jar, url, pageLabel, fetchImpl, timeoutMs);
   // 上で解除してもなお返るロックは残骸ではなく本物の競合 (backstop、Refs #633-23)。
-  assertEditPageNotLocked(html);
 
   const button = findFormFieldById(html, "btnScore");
   if (!button) {
@@ -2416,7 +2407,6 @@ export async function getWorkForm(
   const url = buildOperationWorkUrl(opeNo, startOpe);
   const pageHtml = await fetchEditPageHtml(jar, url, "作業入力ページ", fetchImpl, timeoutMs);
   assertEditPageMatchesOperation(pageHtml, opeNo, "作業入力ページ");
-  assertEditPageNotLocked(pageHtml);
   const workRows = parseWorkRows(pageHtml);
   if (workRows.length === 0) {
     // 作業 0 件 (新規行テンプレートだけのページ) は実運用上あり得るが、ページ構造の
@@ -2489,7 +2479,6 @@ export async function startWorkRowEdit(
   validateStartOpe(params.startOpe);
   const url = buildOperationWorkUrl(params.opeNo, params.startOpe);
   const pageHtml = await fetchEditPageHtml(jar, url, "作業入力ページ", fetchImpl, timeoutMs);
-  assertEditPageNotLocked(pageHtml);
   const rows = parseWorkRows(pageHtml);
   if (!rows.some((r) => r.ctrlIndex === params.ctrlIndex)) {
     throw new ReportParamError(`作業行 (ctrlIndex=${params.ctrlIndex}) が見つかりません`);
@@ -2690,7 +2679,6 @@ export async function saveWorkRowFromPage(
   // 反映確認には別セッションの GET が確実)。GET はロックを取り直すが、同一 jar なら
   // 直後の一覧表示までで解放される想定。
   const rereadHtml = await fetchEditPageHtml(jar, url, "作業入力ページ", fetchImpl, timeoutMs);
-  assertEditPageNotLocked(rereadHtml);
   return { workRows: parseWorkRows(rereadHtml), eventOptions: parseWorkEventOptions(rereadHtml) };
 }
 
