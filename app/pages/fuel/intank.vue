@@ -111,7 +111,7 @@ function carName(r: FuelIntankRow): string {
 function warnsVehicleCd(r: FuelIntankRow): boolean {
   return isVehicleCdMissing(r) && !DIFF_LIST_EXCLUDED_CARDS.has(r.fuel_card_id)
 }
-const NO_VEHICLE_CD_TITLE = 'デジタコ車両マスタ (dtako_cars) にこの車両がありません。日報編集の「fuel の給油から選ぶ」に出ません'
+const NO_VEHICLE_CD_TITLE = 'デジタコ車両マスタ (dtako_cars) にこの車両がありません。日報編集の「fuel の給油から選ぶ」に出ません。「車両マスタを取り込む」で入ります'
 
 /** 選んでいる表を出す。`force` でなければ覚えた表を使う。読み終える前に選び直されたら、古い結果は捨てる */
 async function loadRows(force = false) {
@@ -255,6 +255,19 @@ async function downloadUploaded() {
 const AUTOLOAD_CONFIRM = '社内 dtako の取り込み口に残っている CSV を取り込みます (旧画面の dtako-events/autoload と同じ)。よろしいですか？'
 const AUTOLOAD_UNCERTAIN = '送れたか分かりません。取り込まれていることがあるので、表 (D数量) を確かめてから必要ならもう一度押してください'
 const autoloading = ref(false)
+const NO_TOKEN = 'ログインの情報がありません。ページを読み込み直してからもう一度押してください'
+
+/** relay を閲覧者として呼ぶヘッダ (この画面は theearth ログインを持たない)。ログインの情報が無ければ null */
+function viewerHeaders(): Record<string, string> | null {
+  const token = currentAccessToken()
+  return token
+    ? {
+        'X-Theearth-Comp-Id': ONPREM_DTAKO_COMP_ID,
+        'X-Theearth-User-B64': b64urlUtf8('viewer'),
+        'Authorization': `Bearer ${token}`,
+      }
+    : null
+}
 const autoloadMessage = ref<string | null>(null)
 const autoloadError = ref<string | null>(null)
 
@@ -268,20 +281,16 @@ async function runAutoload() {
   if (autoloading.value || !window.confirm(AUTOLOAD_CONFIRM)) return
   autoloadMessage.value = null
   autoloadError.value = null
-  const token = currentAccessToken()
-  if (!token) {
-    autoloadError.value = 'ログインの情報がありません。ページを読み込み直してからもう一度押してください'
+  const headers = viewerHeaders()
+  if (!headers) {
+    autoloadError.value = NO_TOKEN
     return
   }
   autoloading.value = true
   try {
     const res = await $fetch<{ status?: unknown }>('/restraint-api/kintai/autoload-pending', {
       method: 'POST',
-      headers: {
-        'X-Theearth-Comp-Id': ONPREM_DTAKO_COMP_ID,
-        'X-Theearth-User-B64': b64urlUtf8('viewer'),
-        'Authorization': `Bearer ${token}`,
-      },
+      headers,
     })
     autoloadMessage.value = `取り込み口を実行しました (社内の応答 ${String(res?.status ?? '不明')})。取り込めたかは表の D数量で確かめてください`
     await reloadRowsAfterWrite()
@@ -292,6 +301,41 @@ async function runAutoload() {
   }
   finally {
     autoloading.value = false
+  }
+}
+
+// --- 社内の車両マスタ (dtako_cars) を theearth の車輌マスターで入れ替える ---
+
+const CAR_MASTER_CONFIRM = 'theearth の車輌マスターを読み、社内のデジタコ車両マスタ (dtako_cars) を入れ替えます。theearth を使っている人がいると、ログインが切れることがあります。よろしいですか？'
+const carMasterLoading = ref(false)
+const carMasterMessage = ref<string | null>(null)
+const carMasterError = ref<string | null>(null)
+
+/**
+ * relay の `POST /restraint-api/kintai/vehicle-master` (呼び方は `runAutoload` と同じ)。社内側は 1 つの transaction で
+ * 入れ替えるので、失敗したら元のまま・応答が途切れても押し直してよい (結果は同じ)
+ */
+async function importCarMaster() {
+  if (carMasterLoading.value || !window.confirm(CAR_MASTER_CONFIRM)) return
+  carMasterMessage.value = null
+  carMasterError.value = null
+  const headers = viewerHeaders()
+  if (!headers) {
+    carMasterError.value = NO_TOKEN
+    return
+  }
+  carMasterLoading.value = true
+  try {
+    const res = await $fetch<{ imported: number, added: string[], removed: string[] }>('/restraint-api/kintai/vehicle-master', { method: 'POST', headers })
+    const cds = (label: string, list: string[]) => list.length > 0 ? ` / ${label} ${list.length} 台: ${list.join('・')}` : ''
+    carMasterMessage.value = `車両マスタを取り込みました (${res.imported} 台${cds('増えた車輌CD', res.added)}${cds('無くなった車輌CD', res.removed)})`
+    await reloadRowsAfterWrite()
+  }
+  catch (e) {
+    carMasterError.value = describeCaughtError(e, 'もう一度押してください')
+  }
+  finally {
+    carMasterLoading.value = false
   }
 }
 
@@ -699,6 +743,7 @@ onMounted(async () => {
       />
       <UButton icon="i-lucide-refresh-cw" variant="outline" label="再読み込み" :loading="refreshing" :disabled="refreshing" @click="refresh" />
       <UButton icon="i-lucide-database-zap" variant="outline" label="dtako 取り込み (autoload)" :loading="autoloading" :disabled="autoloading" @click="runAutoload" />
+      <UButton icon="i-lucide-truck" variant="outline" label="車両マスタを取り込む" :loading="carMasterLoading" :disabled="carMasterLoading" @click="importCarMaster" />
       <UButton to="/fuel/manual" icon="i-lucide-pencil" variant="outline" label="手入力" />
       <UButton to="/fuel/cards" icon="i-lucide-credit-card" variant="outline" label="カード" />
       <UButton to="/fuel/credentials" icon="i-lucide-key-round" variant="outline" label="アップローダーの資格情報" />
@@ -734,6 +779,8 @@ onMounted(async () => {
     <UAlert v-if="uploadError" class="fuel-no-print" color="error" variant="subtle" icon="i-lucide-alert-triangle" title="アップロードに失敗しました" :description="uploadError" />
     <UAlert v-if="autoloadMessage" class="fuel-no-print" color="info" variant="subtle" icon="i-lucide-info" :title="autoloadMessage" />
     <UAlert v-if="autoloadError" class="fuel-no-print" color="error" variant="subtle" icon="i-lucide-alert-triangle" title="dtako の取り込み口を実行できませんでした" :description="autoloadError" />
+    <UAlert v-if="carMasterMessage" class="fuel-no-print" color="success" variant="subtle" icon="i-lucide-check-circle" :title="carMasterMessage" />
+    <UAlert v-if="carMasterError" class="fuel-no-print" color="error" variant="subtle" icon="i-lucide-alert-triangle" title="車両マスタを取り込めませんでした" :description="carMasterError" />
     <UAlert v-if="masterError" class="fuel-no-print" color="error" variant="subtle" icon="i-lucide-alert-triangle" title="start・車両・カードの一覧を読めませんでした" :description="masterError" />
 
     <!-- 未登録カード -->
