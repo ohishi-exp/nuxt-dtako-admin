@@ -6,7 +6,7 @@
  * かかる start を選んで読み、同じ車輌CD の行を候補にする。
  */
 import type { FuelIntankRow, FuelStart } from '~/types'
-import { formatShortDatetime, normalizeVehicleCd } from '~/utils/fuel-intank'
+import { compactVehicleName, formatShortDatetime, isVehicleCdMissing, normalizeVehicleCd } from '~/utils/fuel-intank'
 import { isTargetRow, parseTargetOpeNo } from '~/utils/daily-report-target'
 
 /**
@@ -92,4 +92,16 @@ export function fuelPickCandidates(
   const rank = (c: { linked: boolean, inOperation: boolean }) => (c.linked ? 2 : c.inOperation ? 1 : 0)
   out.sort((a, b) => rank(b) - rank(a) || a.at.localeCompare(b.at))
   return out.map(({ at: _at, ...c }) => c)
+}
+
+/**
+ * 車輌CD が引けない (`isVehicleCdMissing`) ために候補から漏れた、この運行の車の給油。車番で見分ける。
+ * 画面の警告に並べる文字列 (`YY/MM/DD HH:mm 120.0L (カード 220)`)。
+ */
+export function fuelRowsWithoutVehicleCd(rows: readonly FuelIntankRow[], vehicleName: string | null): string[] {
+  const want = compactVehicleName(vehicleName)
+  if (want === null) return []
+  return rows.flatMap(r => r.qt != null && isVehicleCdMissing(r) && compactVehicleName(r.car?.name) === want
+    ? [`${formatShortDatetime(r.datetime)} ${fuelQuantityText(r.qt)}L (カード ${r.fuel_card_id})`]
+    : [])
 }

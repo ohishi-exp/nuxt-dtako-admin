@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { FuelIntankRow, FuelStart } from '~/types'
-import { comparableDatetime, fuelPickCandidates, fuelQuantityText, startsCovering } from '~/utils/daily-report-fuel-pick'
+import { comparableDatetime, fuelPickCandidates, fuelQuantityText, fuelRowsWithoutVehicleCd, startsCovering } from '~/utils/daily-report-fuel-pick'
 
 function row(datetime: string, qt: number | null, vehicleCd: string | null | undefined, card = 1, dtakoRowId: string | null = null): FuelIntankRow {
   return {
@@ -105,5 +105,26 @@ describe('fuelPickCandidates', () => {
   it('日報行の車輌CD が読めなければ空', () => {
     expect(fuelPickCandidates([row('2026-11-21 13:55:00', 330, '4031')], opeNo, null, from, to, [])).toEqual([])
     expect(fuelPickCandidates([row('2026-11-21 13:55:00', 330, '4031')], opeNo, 'x', from, to, [])).toEqual([])
+  })
+})
+
+describe('fuelRowsWithoutVehicleCd', () => {
+  const named = (r: FuelIntankRow, name: string | null) => ({ ...r, car: r.car && { ...r.car, name } })
+  it('車番が同じで車輌CD が null・空の給油だけ (車輌CD のある行・別の車・数量なし・項目なしは入れない)', () => {
+    const rows = [
+      named(row('2026-12-22 09:21:00', 120, null, 220), '品川100 あ 1'),
+      named(row('2026-12-22 10:00:00', 30, '', 221), '品川100あ1'),
+      named(row('2026-12-22 11:00:00', 40, '1'), '品川100あ1'),
+      named(row('2026-12-22 12:00:00', 50, null), '品川100あ2'),
+      named(row('2026-12-22 13:00:00', null, null), '品川100あ1'),
+      row('2026-12-22 14:00:00', 60, undefined),
+    ]
+    expect(fuelRowsWithoutVehicleCd(rows, '品川100あ1')).toEqual([
+      '26/12/22 09:21 120.0L (カード 220)',
+      '26/12/22 10:00 30.0L (カード 221)',
+    ])
+  })
+  it('運行の車番が分からなければ空 (車番の無い給油と一致させない)', () => {
+    expect(fuelRowsWithoutVehicleCd([named(row('2026-12-22 09:21:00', 120, null), null)], null)).toEqual([])
   })
 })

@@ -18,7 +18,7 @@
  */
 import { getFuelIntank, getFuelStarts } from '~/utils/api'
 import { createRowsCache } from '~/utils/fuel-intank'
-import { comparableDatetime, fuelPickCandidates, startsCovering, type FuelPickCandidate } from '~/utils/daily-report-fuel-pick'
+import { comparableDatetime, fuelPickCandidates, fuelRowsWithoutVehicleCd, startsCovering, type FuelPickCandidate } from '~/utils/daily-report-fuel-pick'
 import type { FuelIntankResponse, FuelStart } from '~/types'
 import { describeListFailure } from '@ohishi-exp/dtako-kit'
 
@@ -618,6 +618,7 @@ async function openExpenseModal(row: DailyReportRow) {
   resetNewFuelRow()
   fuelPickOpen.value = false
   fuelPickItems.value = []
+  fuelPickNoVehicleCd.value = []
   fuelPickError.value = null
   expenseRecalculated.value = false
   linkSysEnabled.value = false
@@ -688,6 +689,8 @@ const fuelPickOpen = ref(false)
 const fuelPickLoading = ref(false)
 const fuelPickError = ref<string | null>(null)
 const fuelPickItems = ref<FuelPickCandidate[]>([])
+/** この運行の車の給油だが、車輌CD が引けず候補に出せないもの (警告に並べる) */
+const fuelPickNoVehicleCd = ref<string[]>([])
 
 async function loadFuelPick() {
   const target = selectedRow.value
@@ -696,6 +699,7 @@ async function loadFuelPick() {
   fuelPickLoading.value = true
   fuelPickError.value = null
   fuelPickItems.value = []
+  fuelPickNoVehicleCd.value = []
   try {
     const from = comparableDatetime(target.startDateTime)
     const to = comparableDatetime(target.workEndDateTime)
@@ -703,8 +707,10 @@ async function loadFuelPick() {
     const starts = startsCovering(await fuelStartsCache.get('starts'), from, to)
     const tables = await Promise.all(starts.map(start => fuelIntankCache.get(start)))
     if (isStaleOperationResponse(target, selectedRow.value)) return
+    const rows = tables.flatMap(t => t.rows)
+    fuelPickNoVehicleCd.value = fuelRowsWithoutVehicleCd(rows, target.vehicleName)
     fuelPickItems.value = fuelPickCandidates(
-      tables.flatMap(t => t.rows), target.operationNo, target.vehicleCd, from, to,
+      rows, target.operationNo, target.vehicleCd, from, to,
       fuelRows.value.map(r => fuelEditForm[r.ctrlIndex]?.dateTime ?? r.dateTime),
     )
   }
@@ -2027,6 +2033,11 @@ onMounted(() => {
                 始業 {{ selectedRow?.workStartDateTime ?? '-' }} / 終業 {{ selectedRow?.workEndDateTime.replace(/^\d{4}\//, '') || '-' }}
               </span>
               <div v-if="fuelPickOpen && !fuelPickLoading" class="text-sm">
+                <UAlert
+                  v-if="fuelPickNoVehicleCd.length > 0" color="warning" variant="subtle" icon="i-lucide-alert-triangle" class="mb-2"
+                  :title="`${selectedRow?.vehicleName} の給油が fuel にありますが、車輌CD が無いため候補に出せません`"
+                  :description="`${fuelPickNoVehicleCd.join(' / ')} — デジタコ車両マスタ (dtako_cars) にこの車両がありません`"
+                />
                 <div v-if="fuelPickError" class="text-red-600 bg-red-50 dark:bg-red-950 rounded-lg p-3">
                   {{ fuelPickError }}
                 </div>
