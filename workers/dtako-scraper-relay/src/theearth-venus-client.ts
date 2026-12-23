@@ -1143,6 +1143,7 @@ export async function throwGetError(
   let detail = "";
   try {
     const rawBody = await res.text();
+    assertNotLoginPage(res, rawBody, `${pageLabel}がログイン画面を返しました — theearth セッションが切れています`);
     if (isNullKeySessionError(res.status, rawBody)) {
       throw new VenusSessionExpiredError(
         `${pageLabel}が「キーを Null にすることはできません」の HTTP 500 を返しました — ` +
