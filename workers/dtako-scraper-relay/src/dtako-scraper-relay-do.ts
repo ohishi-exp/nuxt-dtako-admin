@@ -154,6 +154,7 @@ import {
   type RetireDateOnlyItem,
 } from "./ichiban-retire-dates";
 import type { DriverMasterUpsertResult } from "./theearth-driver-master-client";
+import { fetchVehicleMasterCsv } from "./theearth-vehicle-master-client";
 import { postScrapeHistory, scrapeJobKey } from "./scrape-dispatch";
 import { buildOperationZipPayload, listZipEntryNames } from "./operation-zip";
 import { recalculateBeforeFetch } from "./theearth-recalculate";
@@ -241,6 +242,7 @@ import {
   KINTAI_WORKER_BASE,
   kintaiAutoloader,
   relayKintaiWrite,
+  DTAKO_CARS_PATH,
   DTAKO_MAKECSV_PATH,
   kintaiReader,
   kintaiWorkerScope,
@@ -964,6 +966,8 @@ const KINTAI_SINGLE_COMP_PATHS = new Set([
   "/restraint-api/kintai/refresh/mysql",
   // インタンク画面の「取り込み口の CSV を取り込む」(社内 CakePHP の autoload を zip 無しで)
   "/restraint-api/kintai/autoload-pending",
+  // インタンク画面の「車両マスタを取り込む」(theearth の車輌マスター → 社内 CakePHP の dtako_cars)
+  "/restraint-api/kintai/vehicle-master",
   // 社内 CakePHP の一番星×デジタコ突合 (読む) と、合わない運行の CSV の ichizip への書き出し (書く)
   "/restraint-api/kintai/ichiban-check",
   "/restraint-api/kintai/ichiban-makecsv",
@@ -6238,6 +6242,9 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     if (url.pathname === "/restraint-api/kintai/autoload-pending" && request.method === "POST") {
       return this.handleKintaiAutoloadPending(record!);
     }
+    if (url.pathname === "/restraint-api/kintai/vehicle-master" && request.method === "POST") {
+      return this.handleVehicleMaster(record!);
+    }
     // 社内 CakePHP の一番星×デジタコ突合と CSV の書き出し。会社の判定は上の KINTAI_SINGLE_COMP_PATHS
     if (url.pathname === "/restraint-api/kintai/ichiban-check" && request.method === "GET") {
       return this.handleKintaiIchibanCheck(record!, url);
@@ -9867,6 +9874,33 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     if (!autoloader) return dvrJsonError(503, KINTAI_AUTOLOAD_NOT_CONFIGURED);
     const { status, body } = await relayKintaiWrite(autoloader, DTAKO_AUTOLOAD_PENDING_PATH);
     if (status !== 200) console.error(JSON.stringify({ kintai_autoload_pending: "failed", status, ...body }));
+    return Response.json(body, { status });
+  }
+
+  /**
+   * POST /restraint-api/kintai/vehicle-master — theearth の車輌マスターを CSV で取り、社内の車両マスタ (`dtako_cars`) を
+   * 入れ替えさせる (インタンク画面のボタン。勤怠 Worker の `POST /api/dtako/cars` → 社内 CakePHP)。CakePHP は 1 つの
+   * transaction で入れ替えるので、失敗すれば何も変わらない。応答 (件数・増えた車・消えた車) と失敗の写し方は
+   * `relayKintaiWrite`。送り先が無ければ theearth へ行かない。theearth の通信は `enqueueScrape` で直列にする
+   * (使用中の人のセッションを切ることがある)。
+   */
+  private async handleVehicleMaster(record: TheearthSessionRecord): Promise<Response> {
+    const writer = await this.kintaiAutoloaderFor(record.compId, "kintai_vehicle_master", DTAKO_CARS_PATH);
+    if (!writer) return dvrJsonError(503, KINTAI_AUTOLOAD_NOT_CONFIGURED);
+    let csv: ArrayBuffer;
+    try {
+      const account = await this.resolveAccount(record.compId);
+      if (!account) throw new RelayConfigError("この会社の theearth アカウントが設定されていません");
+      csv = await this.enqueueScrape(() =>
+        this.withTheearthLoginSession(account, { reloginAttempts: 0, logins: [] }, (jar) => fetchVehicleMasterCsv(jar)),
+      );
+    } catch (err) {
+      if (err instanceof TheearthClientError) return dvrJsonError(502, err.message);
+      return this.relayErrorResponse("vehicle_master", err, "theearth の車輌マスターを取得できませんでした");
+    }
+    const init = { method: "POST", headers: { "content-type": "text/csv" }, body: csv };
+    const { status, body } = await relayKintaiWrite(writer, DTAKO_CARS_PATH, init);
+    if (status !== 200) console.error(JSON.stringify({ kintai_vehicle_master: "failed", status, ...body }));
     return Response.json(body, { status });
   }
 

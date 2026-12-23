@@ -62,6 +62,7 @@ const SINGLE_COMP_ROUTES: Array<[method: "GET" | "POST", path: string]> = [
   ["POST", "/restraint-api/kintai/warm"],
   ["POST", "/restraint-api/kintai/refresh/mysql"],
   ["POST", "/restraint-api/kintai/autoload-pending"],
+  ["POST", "/restraint-api/kintai/vehicle-master"],
   ["GET", "/restraint-api/kintai/day-events-lookup"],
   ["GET", "/restraint-api/kintai/day-operations"],
   ["GET", "/restraint-api/kintai/onprem-month-operations"],

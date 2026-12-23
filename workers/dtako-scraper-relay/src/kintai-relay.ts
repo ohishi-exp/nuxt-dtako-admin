@@ -431,9 +431,12 @@ export interface KintaiWriteResult {
 /** 合わない運行の CSV を社内 CakePHP に ichizip へ書き出させる勤怠 Worker の口 (本文 `{"ids":[…]}`)。 */
 export const DTAKO_MAKECSV_PATH = "/api/dtako/makecsv";
 
+/** 車両マスタ (`dtako_cars`) を theearth の車輌マスターの CSV で入れ替えさせる勤怠 Worker の口 (本文は CSV)。 */
+export const DTAKO_CARS_PATH = "/api/dtako/cars";
+
 /**
  * 社内 CakePHP に書かせる勤怠 Worker の口 (`POST /api/dtako/autoload-pending` = インタンク画面の「取り込み口の CSV を
- * 取り込む」、`POST /api/dtako/makecsv` = 一番星突合の「CSV を出す」) へ送り、応答 (CakePHP の JSON) を素通しする。
+ * 取り込む」、`POST /api/dtako/makecsv` = 一番星突合の「CSV を出す」、`POST /api/dtako/cars` = 車両マスタの取り込み) へ送り、応答 (CakePHP の JSON) を素通しする。
  * **成否は判定しない** (autoload-pending は 307 でも取り込みが走る)。
  *
  * - 送信が投げた・勤怠 Worker が 502 (CakePHP へ送った後の失敗・待ちの打ち切り) → `uncertain: true`。
