@@ -13,6 +13,7 @@ import {
   startLabel, formatShortDatetime, formatQuantity, dtakoRowOptions, quantityDiff,
   isDiffHighlighted, isOverTolerance, linkCandidates, dailyReportEditQuery, dvrMapQuery, dvrVehicleLabel, vehicleStateMarkerIndex, totalQuantity, uploadResultText, sha256FromKey, describeCsvError,
   createRowsCache,
+  isVehicleCdMissing,
 } from '~/utils/fuel-intank'
 import { carOptions } from '~/utils/fuel-cards'
 import { ignoreKey } from '~/utils/fuel-intank-ignore'
@@ -105,6 +106,12 @@ function rowKey(r: FuelIntankRow): string {
 function carName(r: FuelIntankRow): string {
   return r.car?.name ?? carNameByCard.value[r.fuel_card_id] ?? ''
 }
+
+/** 車輌CD が無い行に印を出すか (99 番と 100 番のカードは車両ではないので出さない) */
+function warnsVehicleCd(r: FuelIntankRow): boolean {
+  return isVehicleCdMissing(r) && !DIFF_LIST_EXCLUDED_CARDS.has(r.fuel_card_id)
+}
+const NO_VEHICLE_CD_TITLE = 'デジタコ車両マスタ (dtako_cars) にこの車両がありません。日報編集の「fuel の給油から選ぶ」に出ません'
 
 /** 選んでいる表を出す。`force` でなければ覚えた表を使う。読み終える前に選び直されたら、古い結果は捨てる */
 async function loadRows(force = false) {
@@ -811,6 +818,7 @@ onMounted(async () => {
                 >
                   {{ carName(e.row) || NO_CAR }}
                 </button>
+                <UBadge v-if="warnsVehicleCd(e.row)" color="warning" variant="subtle" size="sm" class="ml-1 fuel-no-print" icon="i-lucide-alert-triangle" label="車輌CD なし" :title="NO_VEHICLE_CD_TITLE" />
               </td>
               <td>{{ formatShortDatetime(e.row.datetime) }}</td>
               <td class="text-right">{{ e.row.qt == null ? '' : formatQuantity(e.row.qt) }}</td>
@@ -884,7 +892,10 @@ onMounted(async () => {
             <tr v-for="r in rows" :key="rowKey(r)" :class="{ 'fuel-diff-row [&>td]:bg-amber-200 dark:[&>td]:bg-amber-900 dark:[&>td]:text-amber-50': isMatching && isDiffHighlighted(r) }">
               <td class="text-right">{{ r.slip_num }}</td>
               <td class="text-right">{{ r.fuel_card_id }}</td>
-              <td>{{ carName(r) }}</td>
+              <td>
+                {{ carName(r) }}
+                <UBadge v-if="warnsVehicleCd(r)" color="warning" variant="subtle" size="sm" class="ml-1 fuel-no-print" icon="i-lucide-alert-triangle" label="車輌CD なし" :title="NO_VEHICLE_CD_TITLE" />
+              </td>
               <td>{{ formatShortDatetime(r.datetime) }}</td>
               <td class="text-right">{{ r.qt == null ? '' : formatQuantity(r.qt) }}</td>
               <template v-if="isMatching">

@@ -169,6 +169,15 @@ export function normalizeVehicleCd(v: string | null | undefined): string | null 
 }
 
 /**
+ * 車はカードに登録済みなのに車輌CD が引けない行か (社内のデジタコ車両マスタ `dtako_cars` にその車が無い)。
+ * 車輌CD で突き合わせる所 (日報編集の「fuel の給油から選ぶ」) に出てこないので、画面で警告する。
+ * `vehicle_cd` の項目ごと無い行 (`?start=` 無しの一覧) は分からないので false。
+ */
+export function isVehicleCdMissing(row: FuelIntankRow): boolean {
+  return row.car?.vehicle_cd === null || row.car?.vehicle_cd === ''
+}
+
+/**
  * `/dvr-map` で開く車の指定。車輌CD (`vehicle`) があればそれ、無ければ車番 (`vehicle_name`)。
  * 車輌CD は dtako_cars から引くので、そこに行の無い車 (日報には紐づくのに車輌CD が空) は車番で探す。
  * theearth の車両名は給油側の車番と同じ形 (`長崎100あ4381`) なので、空白を除いて比べる
