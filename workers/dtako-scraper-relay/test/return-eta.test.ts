@@ -154,13 +154,29 @@ describe("estimateReturnEta", () => {
     expect(r.mismatchDays).toBe(diff);
   });
 
-  it("卸日の出発時刻を過ぎていれば今から出発する", () => {
+  it("卸日の出発時刻を過ぎても、卸地より営業所に近づいていない (か位置が無い) なら卸地を今出発する", () => {
+    const rows = [row({ delivery_date: "2026-12-04", dest_area_name: AREA_A })];
+    const late = new Date("2026-12-04T06:00:00Z"); // 15:00 JST
+    const km = haversineKm(AREA_A_POINT, DEPOT) as number;
+    for (const position of [AREA_A_POINT, { lat: 34.5, lng: 131.5 }, null]) {
+      const r = estimateReturnEta({ now: late, depot: DEPOT, position, rows, areaPoints });
+      expect(r.basis).toBe("last_delivery");
+      expect(r.eta).toBe(new Date(late.getTime() + travelMs(km, DEFAULT_RETURN_ETA_PARAMS)).toISOString());
+    }
+  });
+
+  it("卸日の出発時刻を過ぎて卸地より営業所に近ければ、走り出したとみて現在位置から推定する", () => {
     const rows = [row({ delivery_date: "2026-12-04", dest_area_name: AREA_A })];
     const late = new Date("2026-12-04T06:00:00Z"); // 15:00 JST
     const r = estimateReturnEta({ now: late, depot: DEPOT, position: HERE, rows, areaPoints });
-    const km = haversineKm(AREA_A_POINT, DEPOT) as number;
-    expect(r.basis).toBe("last_delivery");
+    const km = haversineKm(HERE, DEPOT) as number;
+    expect(r.basis).toBe("current_position");
+    expect(r.straightKm).toBe(km);
     expect(r.eta).toBe(new Date(late.getTime() + travelMs(km, DEFAULT_RETURN_ETA_PARAMS)).toISOString());
+    expect(r.lastDelivery).toEqual({ date: "2026-12-04", area: AREA_A });
+    // 出発時刻より前は、営業所に近くても (まだ卸していないので) 卸地から
+    const before = estimateReturnEta({ now: NOW, depot: DEPOT, position: HERE, rows, areaPoints });
+    expect(before.basis).toBe("last_delivery");
   });
 
   it("卸地の座標が引けなければ現在位置から推定する", () => {

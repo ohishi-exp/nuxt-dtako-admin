@@ -17,7 +17,11 @@
  * | basis | いつ | 出発点 | 出発時刻 |
  * |---|---|---|---|
  * | `last_delivery` | 最後の卸が**今日以降** | 卸地 (地理院で座標化した市区町村) | 卸日の `departAfterDeliveryHour` 時 (JST)。過ぎていれば今 |
- * | `current_position` | 最後の卸が済んだ / 運送行が無い / 卸地の座標が引けない | 車輌動態の現在位置 | 今 |
+ * | `current_position` | 最後の卸が済んだ / 運送行が無い / 卸地の座標が引けない / **卸して走り出した** | 車輌動態の現在位置 | 今 |
+ *
+ * 「卸して走り出した」= 出発時刻 (卸日の `departAfterDeliveryHour` 時) を過ぎ、現在位置が卸地より
+ * 営業所に近い。卸地のままだと、日付が変わるまで「卸地を今出る」と計算して予定が後ろへずれ続ける
+ * (2026-12-25: 岡山で朝に卸して大阪市内まで戻った車に、岡山発の 0 時過ぎを出していた)。
  *
  * どちらも引けなければ `unknown` (ETA は null)。**欠測を 0 km に倒さない**
  * (`depot-distance.ts` と同じ規約) — 0 km は「もう着いている」という実在しうる値に化ける。
@@ -381,10 +385,15 @@ export function estimateReturnEta(input: ReturnEtaInput): ReturnEta {
   let departAt = input.now;
 
   const lastPoint = last ? (input.areaPoints.get(last.dest_area_name) ?? null) : null;
-  if (last && isValidLatLng(lastPoint)) {
+  const afterDelivery = last ? deliveryDoneAt(last, params) : input.now;
+  const leftDelivery =
+    afterDelivery <= input.now &&
+    isValidLatLng(input.position) &&
+    isValidLatLng(lastPoint) &&
+    legKm(input.position, input.depot) < legKm(lastPoint, input.depot);
+  if (isValidLatLng(lastPoint) && !leftDelivery) {
     basis = "last_delivery";
     origin = lastPoint;
-    const afterDelivery = jstDateAtHour(last.delivery_date as string, params.departAfterDeliveryHour);
     if (afterDelivery > departAt) departAt = afterDelivery;
   } else if (isValidLatLng(input.position)) {
     basis = "current_position";
