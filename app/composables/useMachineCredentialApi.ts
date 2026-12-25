@@ -7,11 +7,12 @@ import { caughtErrorStatus } from '@ohishi-exp/dtako-kit'
  * (Refs yhonda-ohishi/nginx#814)。auth-worker を**直接** (cross-origin で) 叩く —
  * `/api/proxy` は alc 向けで auth-worker の管理 API を通らない。
  * Bearer は dtako の browser JWT。401 (ログイン切れ) は認証状態を捨てて /login へ戻す
- * (`app/app.vue` の onUnauthorized と同じ扱い)。
+ * (`app/app.vue` の onUnauthorized と同じ `useExpireLogin`)。
  * `purpose` は呼ぶたびに読む (部品 `MachineCredentials` の props、Refs #1287)。省略時は `fuel-utran`。
  */
 export function useMachineCredentialApi(purpose: () => Purpose = () => PURPOSE): MachineCredentialApi {
-  const { token, clearAuth } = useAuth()
+  const { token } = useAuth()
+  const expireLogin = useExpireLogin()
 
   const fetcher: Fetcher = async <T>(url: string, options: Parameters<Fetcher>[1] = {}) => {
     const headers: Record<string, string> = {}
@@ -26,8 +27,7 @@ export function useMachineCredentialApi(purpose: () => Purpose = () => PURPOSE):
     }
     catch (e) {
       if (caughtErrorStatus(e) === 401) {
-        clearAuth()
-        await navigateTo('/login')
+        await expireLogin()
       }
       throw e
     }
