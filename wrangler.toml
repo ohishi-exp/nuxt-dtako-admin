@@ -137,8 +137,25 @@ NUXT_PUBLIC_RDP_RELAY_URL = "wss://rdp.ippoan.org"
 [secrets]
 required = []
 
+# 画面を開いた記録 (`page_open`、worker/page-open-log.ts) を Workers Logs に残す。
+# invocation_logs は切る: 自動の記録には URL がクエリごと入り、乗務員名などが残るため。
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = false
+
 [env.staging]
 name = "dtako-admin-staging"
+
+# top-level の [observability] は named environment に継承されない
+[env.staging.observability]
+enabled = true
+
+[env.staging.observability.logs]
+enabled = true
+invocation_logs = false
 
 [[env.staging.routes]]
 pattern = "dtako-staging.ippoan.org"
@@ -220,6 +237,14 @@ NUXT_PUBLIC_RDP_RELAY_URL = "wss://rdp.ippoan.org"
 [env.preview]
 name = "dtako-admin-preview"
 workers_dev = false
+
+# top-level の [observability] は named environment に継承されない
+[env.preview.observability]
+enabled = true
+
+[env.preview.observability.logs]
+enabled = true
+invocation_logs = false
 
 [[env.preview.routes]]
 pattern = "dtako-preview.ippoan.org"
