@@ -17,6 +17,8 @@ assets = { directory = ".output/public/", binding = "ASSETS" }
 # preview-dtako.ippoan.org router (flip 前 E2E) が使う。production traffic
 # は下の custom domain route のままで独立 (Refs ippoan/ci-dashboard#472)。
 preview_urls = true
+# 公開の口は custom domain だけ。route があるので既定でも false だが、CI の検査 (check_workers_dev) が明示を求める。
+workers_dev = false
 
 [build]
 command = "npm run build"
@@ -137,8 +139,26 @@ NUXT_PUBLIC_RDP_RELAY_URL = "wss://rdp.ippoan.org"
 [secrets]
 required = []
 
+# 画面を開いた記録 (`page_open`、worker/page-open-log.ts) を Workers Logs に残す。
+# invocation_logs は切る: 自動の記録には URL がクエリごと入り、乗務員名などが残るため。
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = false
+
 [env.staging]
 name = "dtako-admin-staging"
+workers_dev = false
+
+# top-level の [observability] は named environment に継承されない
+[env.staging.observability]
+enabled = true
+
+[env.staging.observability.logs]
+enabled = true
+invocation_logs = false
 
 [[env.staging.routes]]
 pattern = "dtako-staging.ippoan.org"
@@ -220,6 +240,14 @@ NUXT_PUBLIC_RDP_RELAY_URL = "wss://rdp.ippoan.org"
 [env.preview]
 name = "dtako-admin-preview"
 workers_dev = false
+
+# top-level の [observability] は named environment に継承されない
+[env.preview.observability]
+enabled = true
+
+[env.preview.observability.logs]
+enabled = true
+invocation_logs = false
 
 [[env.preview.routes]]
 pattern = "dtako-preview.ippoan.org"
@@ -322,6 +350,7 @@ required = []
 # 二重管理を避けるため撤去した (#385) — auth-worker側が唯一のsource of truth。
 [env.dev]
 name = "dtako-admin-dev"
+workers_dev = false
 
 [[env.dev.r2_buckets]]
 binding = "DTAKO_R2"

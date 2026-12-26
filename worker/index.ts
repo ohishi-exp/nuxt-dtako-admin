@@ -14,6 +14,7 @@
  */
 // @ts-expect-error nuxt build (nitro cloudflare-module) が生成する成果物。
 import nitroApp from "../.output/server/index.mjs";
+import { pageOpenLog } from "./page-open-log";
 
 interface NitroHandler {
   fetch(request: Request, env: unknown, ctx: ExecutionContext): Promise<Response>;
@@ -53,6 +54,8 @@ export default {
       // X-Alc-Proxy-Secret を constant-time 検証する (ここは素通しするだけ)。
       return env.SCRAPER_RELAY.fetch(request);
     }
+    const line = pageOpenLog(request);
+    if (line) console.log(line);
     return (nitroApp as NitroHandler).fetch(request, env, ctx);
   },
 };
