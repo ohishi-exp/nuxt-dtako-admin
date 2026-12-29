@@ -44,7 +44,7 @@ const speedPoints = computed(() => (net780.result.value?.speed ?? []).filter((p)
     :open="true"
     title="経路"
     description="押してから切るまでに走った線と速度"
-    :ui="{ content: 'max-w-5xl' }"
+    fullscreen
     @update:open="(v: boolean) => { if (!v) emit('close') }"
   >
     <template #content>
