@@ -423,7 +423,7 @@ describe("PUT /restraint-api/net780-ways/review", () => {
     const both = async () => (await mcp("/roads"))[1].roads.find((r: any) => r.road === "国道B").marks.map((m: any) => m.decision?.status ?? null);
     put(1, [[0, 34.2, 131.1, 60], [60, 34.2, 131.11, 70]]);
     db.exec(`UPDATE net780_analyses SET limits_version = NULL WHERE operation_no = '${op(1)}'`);
-    await call();
+    expect(await both()).toEqual([null, "out"]); // 一覧を開くと、まだの分をその場で引く
     await mcp("/decide", { road: "国道B", status: "out", marks: [item(1), item(2)] });
     expect(await both()).toEqual(["out", "out"]);
     await mcp("/decide", { road: "国道B", status: null, marks: [item(1)] });

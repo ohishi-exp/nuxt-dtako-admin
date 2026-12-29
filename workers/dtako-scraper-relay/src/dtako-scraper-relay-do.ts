@@ -3622,6 +3622,8 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
    */
   private async handleNet780Roads(record: TheearthSessionRecord, url: URL): Promise<Response> {
     if (!this.env.DTAKO_DB) return dvrJsonError(503, "DTAKO_DB の binding がありません");
+    // 定期の回を待たずに、新しい道路データで見せる (版が同じなら何もしない。読むのは R2 と D1 だけ)
+    await this.fillNet780Limits(this.env.DTAKO_DB, record.compId);
     const roads = await this.net780RoadsToDecide(record.compId);
     const index = await this.env.DTAKO_R2?.get("road-limits/index.json");
     const version = index ? ((await index.json()) as { version: string }).version : null;
