@@ -44,18 +44,26 @@ export interface SpdBlock {
   speeds: (number | null)[];
 }
 
-/** `.spd` を区切りの列に。区切りの時刻は見出しの出庫〜帰庫 (前後 1 日の余裕) の中のものだけを区切りとみなす。 */
-export function parseSpd(spd: Uint8Array): SpdBlock[] {
-  if (spd.length < 36) throw new Net780SpdError(".spd が短すぎます");
-  const view = new DataView(spd.buffer, spd.byteOffset, spd.byteLength);
-  const lo = bcdAt(spd, 24) - 86400;
-  const hi = bcdAt(spd, 30) + 86400;
+/** 区切り `ff ff` の直後 (u32 の時刻) の位置の列。`.spd` と `.gpd` で共通。時刻が見出しの出庫〜帰庫
+ *  (前後 1 日の余裕) の中のものだけを区切りとみなす。 */
+export function recordStarts(u: Uint8Array): number[] {
+  if (u.length < 36) throw new Net780SpdError("NET780 の生データが短すぎます");
+  const view = new DataView(u.buffer, u.byteOffset, u.byteLength);
+  const lo = bcdAt(u, 24) - 86400;
+  const hi = bcdAt(u, 30) + 86400;
   const starts: number[] = [];
-  for (let i = 38; i + 7 <= spd.length; i++) {
-    if (spd[i - 2] !== 0xff || spd[i - 1] !== 0xff) continue;
+  for (let i = 38; i + 7 <= u.length; i++) {
+    if (u[i - 2] !== 0xff || u[i - 1] !== 0xff) continue;
     const t = view.getUint32(i, true);
     if (t >= lo && t <= hi) starts.push(i);
   }
+  return starts;
+}
+
+/** `.spd` を区切りの列に。 */
+export function parseSpd(spd: Uint8Array): SpdBlock[] {
+  const view = new DataView(spd.buffer, spd.byteOffset, spd.byteLength);
+  const starts = recordStarts(spd);
   return starts.map((i, k) => {
     const end = k + 1 < starts.length ? starts[k + 1] - 2 : spd.length;
     let speed = view.getUint16(i + 4, true);

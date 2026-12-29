@@ -29,6 +29,7 @@ const navigation = [
   { label: '車両点検', icon: 'i-lucide-clipboard-check', to: '/vehicle-health' },
   { label: '免許証期限', icon: 'i-lucide-id-card', to: '/license-expiry' },
   { label: '休憩ポイント', icon: 'i-lucide-map', to: '/rest-map' },
+  { label: '専用・高速ボタン確認', icon: 'i-lucide-gauge', to: '/way-buttons' },
   { label: '日報編集', icon: 'i-lucide-file-edit', to: '/daily-report-edit' },
   { label: '拘束CSV取得', icon: 'i-lucide-timer', to: '/restraint-fetch' },
   { label: '拘束×賃金', icon: 'i-lucide-japanese-yen', to: '/restraint-wage' },

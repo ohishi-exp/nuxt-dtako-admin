@@ -44,6 +44,9 @@ export const RESTRAINT_SYNC_CRON = "0 19 * * *";
  * 何度か拾い直す (Refs ippoan/alc-app-s3#125)。DTAKO_ACCOUNTS 設定時のみ実走。
  * JST 7 時の回だけ免許証の有効期限メールも送る (`license-expiry-mail.ts`)。 */
 export const DRIVER_MASTER_SYNC_CRON = "0 22,3,6,8,10 * * *";
+/** NET780 の生データの取得と解析の cron 式 (UTC)。JST 2:45 / 8:45 / 14:45 / 20:45 — 日次取り込み (1:00)・
+ * 拘束サマリ (4:00) と重ならない 6 時間ごと。対象は社内のデジタコを持つ `KINTAI_COMP_ID` の 1 社だけ。 */
+export const NET780_WATCH_CRON = "45 5,11,17,23 * * *";
 /** 運転日報 netprint 登録 + LINE WORKS 通知の cron 式 (UTC)。JST 6:30 —
  * dtako 日次 (JST 1:00) で前日分が theearth に揃った後、営業所の始業前
  * (Refs #874)。 */
@@ -526,7 +529,7 @@ export async function dispatchEtcAccounts(
 export const DTAKO_ACCOUNTS_EMPTY_DETAIL = "DTAKO_ACCOUNTS 未設定のため skip";
 
 export interface CronRunResult {
-  kind: "dtako" | "etc" | "restraint" | "netprint" | "driver-master" | "dvr" | "vehicle-state" | "print-docs" | "ichiban-makecsv" | "return-eta-daily" | "vehicle-health" | "none";
+  kind: "dtako" | "etc" | "restraint" | "netprint" | "driver-master" | "dvr" | "vehicle-state" | "print-docs" | "ichiban-makecsv" | "return-eta-daily" | "vehicle-health" | "net780-watch" | "none";
   target: string;
   ok: boolean;
   detail: string;
@@ -775,6 +778,17 @@ export async function runScheduledCron(
         }
       }),
     );
+  }
+
+  if (cron === NET780_WATCH_CRON) {
+    const compId = (env.kintaiCompId ?? "").trim();
+    if (!compId) return [{ kind: "net780-watch", target: "*", ok: false, detail: "KINTAI_COMP_ID が未設定です" }];
+    try {
+      const res = await callDo(`scraper-comp-${compId}`, "/cron/net780-watch", { comp_id: compId });
+      return [{ kind: "net780-watch", target: compId, ok: res.ok, detail: `HTTP ${res.status}: ${res.text.slice(0, 200)}` }];
+    } catch (err) {
+      return [{ kind: "net780-watch", target: compId, ok: false, detail: err instanceof Error ? err.message : String(err) }];
+    }
   }
 
   if (cron === NETPRINT_CRON) {

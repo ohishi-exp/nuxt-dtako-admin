@@ -189,6 +189,9 @@ service = "nuxt-dtako-admin-scraper-relay-tail"
 #                          材料は alc の 2 本 (auth-worker の RPC で GET) だけで theearth には触らない。
 #                          対象は VEHICLE_STATE_TARGETS の会社、宛先は KV scrape_alert_email。
 #                          ★ **staging には足さない** — 本番と同じ宛先へ送ってしまうため。
+# - "45 5,11,17,23 * * *" = 02:45 / 08:45 / 14:45 / 20:45 JST。終わった運行の NET780 生データを取って
+#                          解析し、D1 net780_analyses に残す (`net780-watch.ts`)。対象は KINTAI_COMP_ID の
+#                          1 社。★ **staging には足さない** — 本番と同じ theearth アカウントを奪い合うため。
 [triggers]
 crons = [
   "0 16 * * *",
@@ -200,6 +203,7 @@ crons = [
   "0 20 * * *",
   "0 22 * * *",
   "0 22 * * SUN",
+  "45 5,11,17,23 * * *",
 ]
 
 # ETC 明細 CSV の保存先 (app 本体の DTAKO_R2 と同じ dtako-uploads bucket)。
@@ -375,10 +379,11 @@ enabled = true
 [[env.staging.tail_consumers]]
 service = "nuxt-dtako-admin-scraper-relay-tail-staging"
 
-# ★ 本番 [triggers] の 9 本のうち 6 本を**意図的に外している** — 日次 (下記) と
+# ★ 本番 [triggers] の 10 本のうち 7 本を**意図的に外している** — 日次 (下記) と
 # "0 22,3,6,8,10 * * *" (乗務員マスタ同期、Refs ippoan/alc-app-s3#125) と
 # "*/10 * * * *" (DVR 取り込み、Refs #1094) と "0 20 * * *" (一番星突合の CSV 書き出し) と
-# "0 22 * * *" (帰着予定の日次通知) と "0 22 * * SUN" (週 1 の車両点検メール)。
+# "0 22 * * *" (帰着予定の日次通知) と "0 22 * * SUN" (週 1 の車両点検メール) と
+# "45 5,11,17,23 * * *" (NET780 生データの取得と解析)。
 # 理由の本体は top-level [triggers] の各 cron の項に書いてある (「staging には足さない」と明記)。
 #
 # ★ **dtako 日次 "0 16 * * *" は staging から外した** (Refs ippoan/rust-alc-api#725)。

@@ -1,0 +1,175 @@
+<script setup lang="ts">
+import { currentAccessToken, getDrivers } from '~/utils/api'
+import { ONPREM_DTAKO_COMP_ID } from '~/utils/dtako-comps'
+import { b64urlUtf8 } from '~/composables/useTheearthSession'
+import { describeCaughtError } from '@ohishi-exp/dtako-kit'
+
+/**
+ * 「専用」「高速」ボタンを、自動車専用道の上に居ないのに押して 65km/h を超えた操作の一覧。
+ * 判定は relay が 6 時間ごとに NET780 の生データから済ませている (`net780-analysis.ts`)。この画面は読むだけ。
+ * 会社は社内 dtako の会社に固定 (他の会社は relay が 403)。
+ */
+
+interface WayUse {
+  button: string
+  start: string
+  end: string
+  verdict: 'candidate' | 'record' | 'ok' | 'unknown'
+  start_kmh: number | null
+  max_kmh: number
+  off_route_over_secs: number
+  lat: number | null
+  lon: number | null
+}
+interface WayOperation {
+  operation_no: string
+  driver_cds: string[]
+  started_at: string
+  /** null = 生データを取れていない (理由は error) */
+  ways: WayUse[] | null
+  error: string | null
+}
+interface WaysResponse { month: string, highway_year: number, operations: WayOperation[] }
+
+const now = new Date()
+const month = ref(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`)
+const loading = ref(false)
+const loadError = ref<string | null>(null)
+const data = ref<WaysResponse | null>(null)
+const driverNames = ref(new Map<string, string>())
+
+const candidates = computed(() => (data.value?.operations ?? []).flatMap(op =>
+  (op.ways ?? []).filter(w => w.verdict === 'candidate').map(way => ({ op, way })),
+))
+const analyzed = computed(() => data.value?.operations.filter(o => o.ways).length ?? 0)
+const failed = computed(() => data.value?.operations.filter(o => !o.ways) ?? [])
+
+function driverLabel(cds: string[]): string {
+  return cds.map(cd => driverNames.value.get(cd) ?? cd).join('・')
+}
+
+function duration(secs: number): string {
+  const s = Math.round(secs)
+  return s < 60 ? `${s}秒` : `${Math.floor(s / 60)}分${s % 60}秒`
+}
+
+async function load() {
+  const token = currentAccessToken()
+  if (!token) {
+    loadError.value = 'ログインの情報がありません。ページを読み込み直してください'
+    return
+  }
+  loading.value = true
+  loadError.value = null
+  data.value = null
+  try {
+    data.value = await $fetch<WaysResponse>('/restraint-api/net780-ways', {
+      query: { month: month.value },
+      headers: {
+        'X-Theearth-Comp-Id': ONPREM_DTAKO_COMP_ID,
+        'X-Theearth-User-B64': b64urlUtf8('viewer'),
+        'Authorization': `Bearer ${token}`,
+      },
+    })
+  }
+  catch (e) {
+    loadError.value = describeCaughtError(e, 'もう一度「表示」を押してください')
+  }
+  finally {
+    loading.value = false
+  }
+}
+
+onMounted(() => {
+  load()
+  // 名前が引けなくても一覧は出す (乗務員CD のまま表示)
+  getDrivers().then((ds) => { driverNames.value = new Map(ds.map(d => [d.driver_cd, d.driver_name])) }).catch(() => {})
+})
+</script>
+
+<template>
+  <div class="p-6">
+    <h1 class="text-xl font-bold mb-1">
+      専用・高速ボタンの確認
+    </h1>
+    <p class="text-sm text-gray-500 dark:text-gray-400 mb-4">
+      自動車専用道の上に居ないのに「専用」「高速」を押し、65km/h (一般道の警告の設定値) を 5 秒以上超えた操作の一覧です。
+      終わった運行を 6 時間ごとに調べて足しています。
+    </p>
+
+    <div class="flex items-end gap-3 mb-4">
+      <div>
+        <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">出庫した月</label>
+        <UInput v-model="month" type="month" :disabled="loading" />
+      </div>
+      <UButton icon="i-lucide-search" :loading="loading" @click="load">
+        表示
+      </UButton>
+    </div>
+
+    <p v-if="loadError" class="text-sm text-red-600 dark:text-red-400" data-test="error">
+      {{ loadError }}
+    </p>
+
+    <template v-if="data">
+      <p class="text-sm mb-3" data-test="summary">
+        調べた運行 {{ analyzed }} 件 ・ 確認候補 {{ candidates.length }} 回
+        <span v-if="failed.length" class="text-amber-600 dark:text-amber-400">・ 生データを取れていない運行 {{ failed.length }} 件</span>
+      </p>
+
+      <div v-if="candidates.length" class="overflow-x-auto">
+        <table class="w-full text-sm whitespace-nowrap">
+          <thead class="text-left text-gray-500">
+            <tr>
+              <th class="pr-4">押した時刻</th>
+              <th class="pr-4">乗務員</th>
+              <th class="pr-4">ボタン</th>
+              <th class="pr-4">押した時</th>
+              <th class="pr-4">最高</th>
+              <th class="pr-4">65km/h 超</th>
+              <th class="pr-4">場所</th>
+              <th>運行</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="{ op, way } in candidates" :key="`${op.operation_no}-${way.button}-${way.start}`" class="border-t border-gray-200 dark:border-gray-800">
+              <td class="pr-4 py-1">{{ way.start }}</td>
+              <td class="pr-4">{{ driverLabel(op.driver_cds) }}</td>
+              <td class="pr-4">{{ way.button }}</td>
+              <td class="pr-4">{{ way.start_kmh === null ? '-' : `${Math.round(way.start_kmh)} km/h` }}</td>
+              <td class="pr-4">{{ Math.round(way.max_kmh) }} km/h</td>
+              <td class="pr-4">{{ duration(way.off_route_over_secs) }}</td>
+              <td class="pr-4">
+                <a
+                  :href="`https://www.google.com/maps?q=${way.lat},${way.lon}`"
+                  target="_blank"
+                  rel="noopener"
+                  class="text-blue-600 dark:text-blue-400 hover:underline"
+                >地図</a>
+              </td>
+              <td>
+                <NuxtLink :to="`/operations/${op.operation_no}`" class="text-blue-600 dark:text-blue-400 hover:underline">
+                  詳細
+                </NuxtLink>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <details v-if="failed.length" class="mt-4 text-sm">
+        <summary class="cursor-pointer text-gray-600 dark:text-gray-300">生データを取れていない運行</summary>
+        <ul class="mt-2 space-y-1">
+          <li v-for="op in failed" :key="op.operation_no">
+            {{ op.started_at }} {{ driverLabel(op.driver_cds) }}: {{ op.error }}
+          </li>
+        </ul>
+      </details>
+
+      <p class="mt-6 text-xs text-gray-500">
+        標識で制限速度が 60km/h より高い一般道や、{{ data.highway_year + 1 }} 年以降に開通した専用道も候補に出ます。場所を地図で確かめてください。
+        出典: 国土数値情報 (高速道路時系列データ {{ data.highway_year }} 年) (国土交通省) を加工して作成
+      </p>
+    </template>
+  </div>
+</template>
