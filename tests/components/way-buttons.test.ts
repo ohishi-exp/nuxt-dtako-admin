@@ -201,6 +201,23 @@ describe('/way-buttons', () => {
     w.unmount()
   })
 
+  it('道路データに結合した「要記憶」は「記憶済み」に移る。どちらもアウトに数え、誤検知には結合の状態を出す', async () => {
+    const ops = [['1', 'remember', 'unknown'], ['2', 'remember', 'out'], ['3', 'false_positive', 'ok'], ['4', 'false_positive', 'unknown'], ['5', 'false_positive', 'out'], ['6', 'remember', 'unknown']] as const
+    const w = await open(async () => ({
+      month: '2026-01', highway_year: 2025,
+      reviews: ops.map(([operation_no, status]) => ({ operation_no, button: '専用', start: '2026-01-05 09:01:40', status, note: '', reviewed_by: 'a', reviewed_at: '2026-01-06T00:00:00Z', approved_at: operation_no === '6' ? '2026-01-07T00:00:00Z' : null })),
+      operations: ops.map(([operation_no, , data_judge]) => ({ ...op, operation_no, driver_cds: ['11'], ways: [{ ...way('candidate', 9), judge: 'out', data_judge }] })),
+    }))
+    const label = (k: string) => w.find(`[data-test="tab-${k}"]`).text()
+    expect([label('remember'), label('remembered')]).toEqual(['要記憶 (2)', '記憶済み (1)'])
+    expect(w.find('[data-test="outs"]').text()).toBe('アウト 3 回')
+    await w.find('[data-test="tab-remember"]').trigger('click')
+    expect(w.findAll('[data-test="review"]').map(r => r.text().replace(/^.*?\)\s*/, ''))).toEqual(['検証待ち', '検証済み・週 1 回の取り込み待ち'])
+    await w.find('[data-test="tab-false_positive"]').trigger('click')
+    expect(w.findAll('[data-test="review"]').map(r => r.text().replace(/^.*?\)\s*/, ''))).toEqual(['道路データに入っています', '検証待ち', '道路データの制限速度ではアウト (印を優先)'])
+    w.unmount()
+  })
+
   it('記憶済みの道と、その道で自動検知した場所を 1 枚の地図に出す。経路には自分以外の記憶済みの道を重ねる', async () => {
     const road = (operation_no: string, lat: number) => ({ operation_no, button: '専用', start: '2026-01-05 09:01:40', note: '国道', driver_cds: ['11'], points: [[0, lat, 131, 0], [60, lat, 131.1, 70]] })
     const line = (lat: number) => [{ lat, lng: 131 }, { lat, lng: 131.1 }]

@@ -4,7 +4,7 @@
 //
 //   node scripts/highways/extra.mjs
 //
-// 材料は MCP の `get_way_button_roads_to_add` (足す前の「誤検知」)。どの道かを地図で確かめ、extra-roads.json に 1 件足して流す。
+// 新しい道はここに足さず、印の承認 (MCP `approve_way_button_roads`) で入れる。これは、その仕組みより前に手で足した道の分。
 // - query = OpenStreetMap の way の絞り込み、bbox = [南, 西, 北, 東]。**全部の点が bbox に入る区間だけ**を足す
 // - 信号のある区間まで足すと、そこで押しても候補に出なくなる。IC だけで出入りする所で切る
 import { readFileSync, writeFileSync } from 'node:fs'

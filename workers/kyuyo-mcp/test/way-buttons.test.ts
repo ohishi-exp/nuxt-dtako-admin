@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { getWayButtonEditsTool, getWayButtonRoadsToAddTool, getWayButtonsTool, setWayButtonMarkTool } from "../src/mcp/tools";
+import { approveWayButtonRoadsTool, getWayButtonEditsTool, getWayButtonRoadsToMergeTool, getWayButtonsTool, setWayButtonMarkTool } from "../src/mcp/tools";
 import type { Env } from "../src/env";
 
 const NO = "2601050500000000000101";
@@ -55,7 +55,7 @@ describe("get_way_buttons", () => {
     expect(res.candidates.map((c) => c.mark)).toEqual(["open", "remember", "ignore", "confirmed"]);
     expect(res.candidates[1]).toEqual({
       operation_no: NO, driver_cds: ["11"], button: "専用", start: "2026-01-05 10:00:00", end: "2026-01-05 12:00:00",
-      start_kmh: 60, max_kmh: 72, over_secs: 30, lat: 33.6, lon: 130.4, mark: "remember", marked_by_human: true, note: "国道",
+      start_kmh: 60, max_kmh: 72, over_secs: 30, lat: 33.6, lon: 130.4, mark: "remember", marked_by_human: true, note: "国道", merged: false,
     });
   });
 
@@ -82,6 +82,18 @@ describe("get_way_buttons", () => {
     expect(outs).toBe(2);
   });
 
+  it("印が道路データに結合済みかを返す", async () => {
+    const { env } = setup({
+      operations: [{ operation_no: NO, driver_cds: ["11"], ways: [
+        way("09:00:00", { judge: "out", data_judge: "out" }), way("10:00:00", { judge: "ok", data_judge: "ok" }), way("11:00:00", { judge: "ok", data_judge: "unknown" }), way("11:10:00", { judge: "out", data_judge: "out" }),
+      ] }],
+      reviews: [review("09:00:00", "remember"), review("10:00:00", "false_positive"), review("11:00:00", "false_positive")],
+    });
+    const { candidates } = await getWayButtonsTool.execute(env, { month: "2026-01" });
+    expect(candidates.map((c) => c.merged)).toEqual([true, true, false, null]);
+    expect(candidates[0]).not.toHaveProperty("data_judge");
+  });
+
   it("区分で絞っても counts は全体のまま。mark は relay へ送らない", async () => {
     const { env, sent } = setup(body);
     const res = await getWayButtonsTool.execute(env, { month: "2026-01", mark: "open", comp_id: "1" });
@@ -97,9 +109,15 @@ describe("get_way_button_edits / set_way_button_mark", () => {
     expect(await getWayButtonEditsTool.execute(edits.env, { operation_no: NO })).toEqual({ operation_no: NO, edits: [] });
     expect(edits.sent()).toEqual(["/kintai-relay/net780-ways/edits", { operation_no: NO }]);
 
-    const roads = setup({ added: 1, pending: [] });
-    expect(await getWayButtonRoadsToAddTool.execute(roads.env, {})).toEqual({ added: 1, pending: [] });
-    expect(roads.sent()).toEqual(["/kintai-relay/net780-ways/to-add", {}]);
+    const roads = setup({ merged: 1, pending: [] });
+    expect(await getWayButtonRoadsToMergeTool.execute(roads.env, {})).toEqual({ merged: 1, pending: [] });
+    expect(roads.sent()).toEqual(["/kintai-relay/net780-ways/to-merge", {}]);
+
+    const approve = setup({ updated: 1 });
+    const items = { items: [{ operation_no: NO, button: "専用" as const, start: "2026-01-05 09:00:00" }], approved: true };
+    expect(await approveWayButtonRoadsTool.execute(approve.env, items)).toEqual({ updated: 1 });
+    expect(approve.sent()).toEqual(["/kintai-relay/net780-ways/approve", items]);
+    expect(approveWayButtonRoadsTool.inputSchema.safeParse({ items: [], approved: true }).success).toBe(false);
 
     const mark = setup({ review: null });
     const args = { operation_no: NO, button: "専用" as const, start: "2026-01-05 09:00:00", status: null, note: "" };

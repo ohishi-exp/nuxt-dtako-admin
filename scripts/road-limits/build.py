@@ -1,7 +1,7 @@
 """全国の幹線道路と制限速度を、0.5 度四方のタイル (JSON) にする。週 1 回 `.github/workflows/road-limits.yml` が流す。
 
   pip install osmium==4.*
-  python build.py <作業フォルダ> <出力フォルダ> [地方 ...]
+  python build.py <作業フォルダ> <出力フォルダ> [地方 ...]      (人の印: 環境変数 MARKS に JSON のパス)
 
 - 道の形: OpenStreetMap (Geofabrik の地方別 .osm.pbf、ODbL)
 - 制限速度: 日本道路交通情報センター「交通規制情報」の最高速度 (区間) を加工。書いていない道は OSM の maxspeed、
@@ -9,7 +9,11 @@
 - 高速・自動車専用道は入れない (relay の `highways.json` が持つ)
 
 出力: `{経度 × 2}_{緯度 × 2}.json` = {"roads": [[制限速度, 出所, 名前, [経度, 緯度, 差分経度, 差分緯度, ...]], ...]} (1e-5 度の整数)
-出所: 1 = 警察、2 = OSM。制限が 0 のとき、3 = 警察のデータに最高速度以外の規制はある道、0 = OSM にしか無い道
+出所: 1 = 警察、2 = OSM。制限が 0 のとき、4 = 人が「要記憶」(アウト)、5 = 人が「誤検知」(押してよい) と
+決めた道、3 = 警察のデータに最高速度以外の規制はある道、0 = OSM にしか無い道
+
+人の印 (`[{"status": "remember" | "false_positive", "points": [[秒, 緯度, 経度, km/h], ...]}]`) は、制限がどこにも書いていない道にだけ結合する。
+repo もログも公開なので、印の中身 (どこを走ったか) は出力にもログにも書かない。
 """
 import csv
 import glob
@@ -40,6 +44,14 @@ CELL = 0.01
 #: 規制の線と道がこの距離・向きの差なら同じ道とみなす
 NEAR_M, NEAR_DEG = 25, 20
 SIMPLIFY_M = 5
+#: 印の点からこの距離 (m) までの道を、走っていた道とみなす。relay の `net780-limits.ts` の `NEAR_M` と同じ
+ON_ROAD_M = 30
+#: relay と同じ: 一般道の警告の線と、これより空いた 2 点の間はどこを走ったか分からない秒数
+WARN_KMH, MAX_GAP_SECS = 65, 150
+#: 2 点の間の同じ名前の道を拾うときの余白 (度。約 200m)
+PAD = 0.002
+#: 同じ道に両方の印があれば「誤検知」を採る (relay の判定と同じ順)
+DECIDED = {"remember": 4, "false_positive": 5}
 #: 「点・線・面コード」の線
 LINE = "2"
 #: タイル 1 枚の幅 (1e-5 度)。relay の `net780-limits.ts` の `TILE` と同じ
@@ -141,13 +153,72 @@ def simplify(line):
     return [line[i] for i in sorted(keep)]
 
 
+def distance(p, a, b):
+    ax, ay = flat(p, a, p[1])
+    ex, ey = flat(a, b, p[1])
+    t = max(0, min(1, -(ax * ex + ay * ey) / (ex * ex + ey * ey or 1)))
+    return math.hypot(ax + t * ex, ay + t * ey)
+
+
+def decide(lines, marks):
+    """人の印 → {道の id: 4 か 5}。`lines` = {id: (制限が書いてあるか, 名前, [(経度, 緯度), ...])}。
+
+    65km/h を超えた点の道と、続けて同じ名前の道にいた 2 点の間にある同じ名前の道を採る。
+    """
+    grid = defaultdict(set)
+    for way, (_, _, line) in lines.items():
+        for a, b in zip(line, line[1:]):
+            for x in range(math.floor(min(a[0], b[0]) / CELL), math.floor(max(a[0], b[0]) / CELL) + 1):
+                for y in range(math.floor(min(a[1], b[1]) / CELL), math.floor(max(a[1], b[1]) / CELL) + 1):
+                    grid[x, y].add(way)
+
+    def cells(x0, y0, x1, y1):
+        return {
+            way
+            for x in range(math.floor(x0 / CELL), math.floor(x1 / CELL) + 1)
+            for y in range(math.floor(y0 / CELL), math.floor(y1 / CELL) + 1)
+            for way in grid.get((x, y), ())
+        }
+
+    def nearest(p):
+        best = (ON_ROAD_M, None)
+        for way in cells(p[0] - PAD, p[1] - PAD, p[0] + PAD, p[1] + PAD):
+            line = lines[way][2]
+            d = min(distance(p, a, b) for a, b in zip(line, line[1:]))
+            if d < best[0]:
+                best = (d, way)
+        return best[1]
+
+    out = {}
+    for mark in sorted(marks, key=lambda m: DECIDED[m["status"]]):
+        before = None
+        for secs, lat, lon, kmh in mark["points"]:
+            p = (lon, lat)
+            way = nearest(p)
+            if way is not None and kmh > WARN_KMH:
+                ways = {way}
+                if before and secs - before[0] <= MAX_GAP_SECS and lines[way][1] and lines[way][1] == lines[before[2]][1]:
+                    q = before[1]
+                    x0, x1 = min(p[0], q[0]) - PAD, max(p[0], q[0]) + PAD
+                    y0, y1 = min(p[1], q[1]) - PAD, max(p[1], q[1]) + PAD
+                    ways |= {
+                        w
+                        for w in cells(x0, y0, x1, y1)
+                        if lines[w][1] == lines[way][1] and all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in lines[w][2])
+                    }
+                out.update({w: DECIDED[mark["status"]] for w in ways if not lines[w][0]})
+            before = (secs, p, way) if way is not None else None
+    return out
+
+
 def region_roads(args):
     import osmium
 
-    work, links, region = args
+    work, links, region, marks = args
     pbf = download(f"https://download.geofabrik.de/asia/japan/{region}-latest.osm.pbf", f"{work}/{region}.osm.pbf")
     grid, others, rules = read_limits(work, links, region)
     roads = {}
+    lines = {}
     source = Counter()
     for o in osmium.FileProcessor(pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations().with_filter(osmium.filter.KeyFilter("highway")):
         if not o.is_way() or o.tags["highway"] not in CLASSES or o.tags.get("motorroad") == "yes":
@@ -159,9 +230,14 @@ def region_roads(args):
         osm = o.tags.get("maxspeed", "")
         source_id = 1 if kmh else 2 if osm.isdigit() else 3 if limit_of(line, others) else 0
         source[("無し", "警察", "OSM", "警察に別の規制だけ")[source_id]] += 1
-        q = [(round(x * 1e5), round(y * 1e5)) for x, y in simplify(line)]
+        lines[o.id] = (bool(kmh or osm.isdigit()), o.tags.get("name") or o.tags.get("ref") or "", simplify(line))
+        q = [(round(x * 1e5), round(y * 1e5)) for x, y in lines[o.id][2]]
         shape = [*q[0]] + [v for a, b in zip(q, q[1:]) for v in (b[0] - a[0], b[1] - a[1])]
-        roads[o.id] = (kmh or (int(osm) if osm.isdigit() else 0), source_id, o.tags.get("name") or o.tags.get("ref") or "", shape)
+        roads[o.id] = (kmh or (int(osm) if osm.isdigit() else 0), source_id, lines[o.id][1], shape)
+    decided = decide(lines, marks)
+    for way, by in decided.items():
+        roads[way] = (0, by, *roads[way][2:])
+    source["人"] = len(decided)
     print(f"{region}: 規制 {rules} 件、道 {len(roads)} 本 {dict(source)}", flush=True)
     return roads, source["警察"]
 
@@ -186,10 +262,14 @@ def main():
     if unknown:
         raise SystemExit(f"地方の分からない県があります: {sorted(unknown)}")
     regions = only or list(REGIONS)
+    marks = []
+    if os.environ.get("MARKS"):
+        with open(os.environ["MARKS"], encoding="utf8") as f:
+            marks = json.load(f)
     tiles = defaultdict(dict)
     total = police = 0
     with ProcessPoolExecutor(int(os.environ.get("JOBS", "2"))) as pool:
-        for roads, limited in pool.map(region_roads, [(work, links, r) for r in regions]):
+        for roads, limited in pool.map(region_roads, [(work, links, r, marks) for r in regions]):
             total, police = total + len(roads), police + limited
             for way, road in roads.items():
                 for tile in tiles_of(road[3]):
