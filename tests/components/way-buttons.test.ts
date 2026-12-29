@@ -19,7 +19,7 @@ const op = { operation_no: '2601050500000000000101', started_at: '2026-01-05 05:
 
 async function open(fetch: (url?: string, opts?: { body?: unknown }) => Promise<unknown>) {
   vi.stubGlobal('$fetch', vi.fn(fetch))
-  const w = mount(WayButtonsPage, { global: { stubs: { ...NUXT_UI_PAGE_STUBS, WayButtonTrack: { props: ['operationNo', 'start', 'end'], template: '<div><div data-test="panel" @click="$emit(\'close\')">{{ operationNo }} {{ start }} {{ end }}</div><slot name="header" /><slot /></div>' }, UInput: { props: ['modelValue', 'type'], emits: ['update:modelValue'], template: '<input :type="type" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)">' }, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } } })
+  const w = mount(WayButtonsPage, { global: { stubs: { ...NUXT_UI_PAGE_STUBS, WayButtonTrack: { props: ['operationNo', 'start', 'end', 'nextOperationNo'], template: '<div :data-next="nextOperationNo"><div data-test="panel" @click="$emit(\'close\')">{{ operationNo }} {{ start }} {{ end }}</div><slot name="header" /><slot /></div>' }, UInput: { props: ['modelValue', 'type'], emits: ['update:modelValue'], template: '<input :type="type" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)">' }, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } } })
   await flushPromises()
   return w
 }
@@ -148,6 +148,7 @@ describe('/way-buttons', () => {
     expect(now()).toBe('1 / 3山田 太郎2026-01-05 09:01:40 〜 09:03:40「専用」最高 80 km/h65km/h 超 9秒 未確認')
     await key('ArrowUp')
     expect(now()).toContain('1 / 3')
+    expect(w.find('[data-next]').attributes('data-next')).toBe('2')
     await key('ArrowDown')
     expect(w.find('[data-test="panel"]').text()).toMatch(/^2 /)
     // 押しっぱなし・Ctrl+A・未確認へのメモ (印がまだ無い) では動かない
@@ -175,7 +176,8 @@ describe('/way-buttons', () => {
     expect(now()).toMatch(/^2 \/ 3.*未確認$/)
     await key('KeyA')
     await key('KeyD')
-    expect(now()).toMatch(/^3 \/ 3.*要記憶$/)
+    // 最後の候補に付けたら閉じる
+    expect(w.find('[data-test="opened"]').exists()).toBe(false)
     expect(sent).toEqual([['2', 'false_positive', ''], ['2', 'false_positive', '西名阪'], ['2', null, ''], ['2', 'confirmed', ''], ['3', 'remember', '']])
     w.unmount()
   })

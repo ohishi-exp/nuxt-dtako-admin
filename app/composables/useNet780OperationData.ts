@@ -29,7 +29,8 @@ function getEntry(operationNo: string): CacheEntry {
   if (!entry) {
     entry = {
       status: ref<Net780DataStatus>('idle'),
-      result: ref<Net780ParseResult | null>(null),
+      // 速度は 1 運行で数十万点ある。中まで監視させると読むだけで秒単位かかる (差し替えしかしないので要らない)
+      result: shallowRef<Net780ParseResult | null>(null),
       error: ref<string | null>(null),
       promise: null,
     }

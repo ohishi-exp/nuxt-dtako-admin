@@ -108,7 +108,7 @@ async function editNote(c: Candidate): Promise<boolean> {
   return note !== null && saveReview(c, c.review!.status, note)
 }
 
-/** 印を付けるキー。押したら次の候補へ進む。 */
+/** 印を付けるキー。押したら次の候補へ進み、最後の候補なら閉じる。 */
 const MARK_KEYS: Record<ReviewStatus, string> = { confirmed: 'A', false_positive: 'S', remember: 'D', ignore: 'F' }
 interface Action {
   key: string
@@ -133,6 +133,9 @@ const queue = ref<string[]>([])
 const at = ref(-1)
 const opened = computed(() => candidates.value.find(c => keyOf(c) === queue.value[at.value]) ?? null)
 
+/** 並びの先で最初に出てくる、今と別の運行 */
+const nextOperationNo = computed(() => queue.value.slice(at.value + 1).map(k => k.slice(0, k.indexOf('-'))).find(no => no !== opened.value?.op.operation_no))
+
 function openTrack(c: Candidate) {
   queue.value = shown.value.map(keyOf)
   at.value = queue.value.indexOf(keyOf(c))
@@ -146,7 +149,10 @@ async function act(c: Candidate, action: Action) {
   if (savingKey.value !== null || !action.usable(c.review)) return
   const from = at.value
   // 保存を待つ間に ↑↓ で動いていたら、そこから更に進めない
-  if (await action.run(c) && action.status && from >= 0 && at.value === from) move(1)
+  if (!await action.run(c) || !action.status || from < 0 || at.value !== from) return
+  // 最後の候補なら、見終わったので閉じる
+  if (from === queue.value.length - 1) at.value = -1
+  else move(1)
 }
 
 /** モーダルを開いている間だけ効く。`code` で見るのは、日本語入力がオンでも効かせるため。 */
@@ -413,6 +419,7 @@ onMounted(() => {
       :operation-no="opened.op.operation_no"
       :start="opened.way.start"
       :end="opened.way.end"
+      :next-operation-no="nextOperationNo"
       @close="at = -1"
     >
       <template #header>

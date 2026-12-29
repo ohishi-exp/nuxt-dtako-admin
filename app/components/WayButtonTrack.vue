@@ -9,6 +9,8 @@ const props = defineProps<{
   /** 日本時間 `YYYY-MM-DD HH:MM:SS` */
   start: string
   end: string
+  /** 次に見る運行。今の運行を出し終えたら先に読んでおく */
+  nextOperationNo?: string
 }>()
 const emit = defineEmits<{ close: [] }>()
 
@@ -19,6 +21,10 @@ const UNDER_COLOR = '#2563eb'
 
 const net780 = useNet780OperationData(() => props.operationNo)
 watch(() => props.operationNo, () => net780.ensureLoaded(), { immediate: true })
+const next = useNet780OperationData(() => props.nextOperationNo ?? '')
+watch([net780.status, () => props.nextOperationNo], ([status]) => {
+  if (status !== 'idle' && status !== 'loading') next.ensureLoaded()
+})
 
 const range = computed(() => {
   const ts = (at: string) => parseEventDatetimeToTs(at.replaceAll('-', '/'))!
@@ -28,7 +34,7 @@ const range = computed(() => {
 const segments = computed(() => {
   const r = net780.result.value
   if (!r) return []
-  const colored = buildSpeedColoredSegments(filterPointsByRange(filterValidGpsPoints(r.gps, r.events), range.value.fromTs, range.value.toTs), r.speed)
+  const colored = buildSpeedColoredSegments(filterPointsByRange(filterValidGpsPoints(r.gps, r.events), range.value.fromTs, range.value.toTs), speedPoints.value)
   // 線の上に 65km/h 超が 1 点でもあれば赤 (平均だと短い超過が消える)
   const over = speedPoints.value.filter(p => p.speed_kmh > LIMIT_KMH).map(p => p.record_start_ts + p.offset_secs)
   return colored.map(s => s.speedKmh === null ? s : { ...s, color: over.some(t => t >= s.from.ts && t <= s.to.ts) ? OVER_COLOR : UNDER_COLOR })

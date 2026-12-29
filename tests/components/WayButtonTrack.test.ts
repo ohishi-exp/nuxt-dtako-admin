@@ -18,7 +18,8 @@ describe('WayButtonTrack', () => {
     const zip = new JSZip()
     zip.file('a/a.inf', 'x')
     const blob = await zip.generateAsync({ type: 'blob' })
-    vi.stubGlobal('$fetch', vi.fn(async () => blob))
+    const fetch = vi.fn(async (_url: string, _opts: { query: { operationNo: string } }) => blob)
+    vi.stubGlobal('$fetch', fetch)
     const at = (s: number) => ({ ts: T + s, lat: 35 + s / 1e5, lon: 139 })
     __setMockResult({
       header: null, inf: null, distance_total_m: null, events: [], warnings: [],
@@ -26,13 +27,16 @@ describe('WayButtonTrack', () => {
       speed: [0, 60, 100, 181, 240].map(s => ({ record_start_ts: T, offset_secs: s, speed_kmh: s === 100 ? 65.1 : 65 })),
     })
     const w = mount(WayButtonTrack, {
-      props: { operationNo: '2601050500000000000101', start: '2026-01-05 09:01:00', end: '2026-01-05 09:03:00' },
+      props: { operationNo: '2601050500000000000101', start: '2026-01-05 09:01:00', end: '2026-01-05 09:03:00', nextOperationNo: '2601050500000000000202' },
       global: { stubs: { EventSpeedMapPanel: Panel, UModal: Modal } },
     })
     await vi.waitFor(async () => {
       await flushPromises()
       expect(w.findComponent(Panel).props('status')).toBe('ready')
     })
+    // 出し終えたら次の運行を先に読む
+    await flushPromises()
+    expect(fetch.mock.calls.map(c => c[1].query.operationNo.slice(-3))).toEqual(['101', '202'])
     const p = w.findComponent(Panel).props()
     expect(p.range).toEqual({ fromTs: T + 60, toTs: T + 181 })
     expect(p.segments.map((s: { from: { ts: number }, to: { ts: number } }) => [s.from.ts - T, s.to.ts - T])).toEqual([[60, 120], [120, 181]])
