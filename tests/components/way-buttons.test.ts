@@ -201,20 +201,23 @@ describe('/way-buttons', () => {
     w.unmount()
   })
 
-  it('道路データに結合した「要記憶」は「記憶済み」に移る。どちらもアウトに数え、誤検知には結合の状態を出す', async () => {
-    const ops = [['1', 'remember', 'unknown'], ['2', 'remember', 'out'], ['3', 'false_positive', 'ok'], ['4', 'false_positive', 'unknown'], ['5', 'false_positive', 'out'], ['6', 'remember', 'unknown']] as const
+  it('道が全部決まった「要記憶」は「記憶済み」に移る。決まっていない道は検証ページへのリンクを出し、食い違いは文で出す', async () => {
+    const ops = [['1', 'remember', 'out', ['国道A']], ['2', 'remember', 'out', []], ['3', 'remember', 'ok', []], ['4', 'false_positive', 'unknown', ['国道A', '国道B']], ['5', 'false_positive', 'out', []], ['6', 'false_positive', 'ok', []]] as const
     const w = await open(async () => ({
       month: '2026-01', highway_year: 2025,
-      reviews: ops.map(([operation_no, status]) => ({ operation_no, button: '専用', start: '2026-01-05 09:01:40', status, note: '', reviewed_by: 'a', reviewed_at: '2026-01-06T00:00:00Z', approved_at: operation_no === '6' ? '2026-01-07T00:00:00Z' : null })),
-      operations: ops.map(([operation_no, , data_judge]) => ({ ...op, operation_no, driver_cds: ['11'], ways: [{ ...way('candidate', 9), judge: 'out', data_judge }] })),
+      reviews: ops.map(([operation_no, status]) => ({ operation_no, button: '専用', start: '2026-01-05 09:01:40', status, note: '', reviewed_by: 'a', reviewed_at: '2026-01-06T00:00:00Z' })),
+      operations: ops.map(([operation_no, , data_judge, data_unknown_roads]) => ({ ...op, operation_no, driver_cds: ['11'], ways: [{ ...way('candidate', 9), judge: 'out', data_judge, data_unknown_roads }] })),
     }))
     const label = (k: string) => w.find(`[data-test="tab-${k}"]`).text()
+    const notes = () => w.findAll('[data-test="review"]').map(r => r.text().replace(/^.*?\)\s*/, '').replace(/\s+/g, ' '))
     expect([label('remember'), label('remembered')]).toEqual(['要記憶 (2)', '記憶済み (1)'])
     expect(w.find('[data-test="outs"]').text()).toBe('アウト 3 回')
+    expect(w.find('[data-test="verify-roads"]').text()).toBe('道の検証 (2)')
     await w.find('[data-test="tab-remember"]').trigger('click')
-    expect(w.findAll('[data-test="review"]').map(r => r.text().replace(/^.*?\)\s*/, ''))).toEqual(['検証待ち', '検証済み・週 1 回の取り込み待ち'])
+    expect(notes()).toEqual(['道の検証: 国道A', '道路データの制限速度では押してよい道 (印を優先)'])
+    expect(w.find('[data-test="roads-to-decide"] a').attributes('href')).toBe(`/way-button-roads?road=${encodeURIComponent('国道A')}`)
     await w.find('[data-test="tab-false_positive"]').trigger('click')
-    expect(w.findAll('[data-test="review"]').map(r => r.text().replace(/^.*?\)\s*/, ''))).toEqual(['道路データに入っています', '検証待ち', '道路データの制限速度ではアウト (印を優先)'])
+    expect(notes()).toEqual(['道の検証: 国道A国道B', '道路データの制限速度ではアウト (印を優先)', ''])
     w.unmount()
   })
 

@@ -23,8 +23,10 @@ interface WayUse {
   lon: number | null
   /** 制限速度と、人が印を付けた道からの判定 (relay `net780-remember.ts`)。無い = まだ引いていない */
   judge?: 'out' | 'ok' | 'unknown'
-  /** 人の印を使わず、道路データだけで判定した結果。印が週 1 回の結合で道路データに入ると、印と同じになる */
+  /** 人の印を使わず、道路データだけで判定した結果 */
   data_judge?: 'out' | 'ok' | 'unknown'
+  /** 道路データだけでは決まらない道 (`/way-button-roads` で決めると取り込まれる) */
+  data_unknown_roads?: string[]
   /** 制限速度が分からなかった道の名前 */
   unknown_roads?: string[]
 }
@@ -46,8 +48,6 @@ interface WayReview {
   note: string
   reviewed_by: string | null
   reviewed_at: string
-  /** 道を検証して承認した時刻 (MCP)。承認した印だけが週 1 回、道路データに結合される */
-  approved_at?: string | null
 }
 /** 「要記憶」を付けた操作の線 (全部の月) */
 interface RememberedRoad { operation_no: string, button: string, start: string, note: string, driver_cds: string[], points: TrackPoint[] }
@@ -85,7 +85,7 @@ const tab = ref<(typeof TABS)[number]['key']>('open')
 /** 北海道 (青森の下北半島は除く。relay の `net780-review.ts` の `inHokkaido` と同じ)。一般道でも 65km/h を超えて流れるので、印が無くても「無視」に入れる。 */
 const inHokkaido = ({ lat, lon }: WayUse) => lat !== null && lon !== null && (lat > 41.56 || (lat > 41.35 && lon < 140.8))
 /** 今の区分。人が付けた印が先 */
-const statusOf = ({ way, review }: Candidate): (typeof TABS)[number]['key'] => (review?.status === 'remember' && way.data_judge === 'out' ? 'remembered' : review?.status) ?? (inHokkaido(way) ? 'ignore' : way.judge === 'out' ? 'confirmed' : way.judge === 'ok' ? 'false_positive' : 'open')
+const statusOf = ({ way, review }: Candidate): (typeof TABS)[number]['key'] => (review?.status === 'remember' && way.data_judge === 'out' && !way.data_unknown_roads?.length ? 'remembered' : review?.status) ?? (inHokkaido(way) ? 'ignore' : way.judge === 'out' ? 'confirmed' : way.judge === 'ok' ? 'false_positive' : 'open')
 /** 印が無いのに未確認でない理由 */
 function autoReason({ way, review }: Pick<Candidate, 'way' | 'review'>): string {
   if (review) return ''
@@ -105,14 +105,17 @@ const outsByDriver = computed(() => {
   }
   return [...count].sort((a, b) => b[1] - a[1])
 })
-/** 「要記憶」「誤検知」の印が、道路データに入るまでのどこにあるか */
+/** 「要記憶」「誤検知」の印で、まだ道路データに入っていない道 */
+const roadsToDecide = ({ way, review }: Pick<Candidate, 'way' | 'review'>) =>
+  review?.status === 'remember' || review?.status === 'false_positive' ? way.data_unknown_roads ?? [] : []
+/** 印と道路データの食い違い */
 function dataNote({ way, review }: Pick<Candidate, 'way' | 'review'>): string {
-  const want = review?.status === 'remember' ? 'out' : review?.status === 'false_positive' ? 'ok' : null
-  if (!want || !way.data_judge) return ''
-  if (way.data_judge === want) return '道路データに入っています'
-  if (way.data_judge !== 'unknown') return `道路データの制限速度では${way.data_judge === 'out' ? 'アウト' : '押してよい道'} (印を優先)`
-  return review!.approved_at ? '検証済み・週 1 回の取り込み待ち' : '検証待ち'
+  if (way.data_unknown_roads?.length) return ''
+  if (review?.status === 'false_positive' && way.data_judge === 'out') return '道路データの制限速度ではアウト (印を優先)'
+  if (review?.status === 'remember' && way.data_judge === 'ok') return '道路データの制限速度では押してよい道 (印を優先)'
+  return ''
 }
+const undecided = computed(() => new Set(candidates.value.flatMap(roadsToDecide)).size)
 const inTab = (key: string) => candidates.value.filter(c => statusOf(c) === key)
 const shown = computed(() => inTab(tab.value))
 
@@ -341,7 +344,7 @@ onMounted(() => {
       手前で押した・降りた後に切り忘れた操作は出ません。終わった運行を 6 時間ごとに調べて足しています。
       制限 65km/h 以下の道で超えたら自動で「確認済み」(アウト)、制限 70km/h 以上の道だけなら自動で「誤検知」に入ります。
       制限速度の分からない道は「未確認」に出ます。「要記憶」(一般道) か「誤検知」(押してよい道) を付けると、同じ所を走った操作は自動で決まります。
-      印は、道を検証して承認したものだけが週 1 回、全国の道路データに取り込まれます。取り込んだ「要記憶」は「記憶済み」に移り、道の区間ごとに効きます。北海道は「無視」です。
+      「道の検証」で決めた道は週 1 回、全国の道路データに取り込まれ、道の区間ごとに効きます。道が全部決まった「要記憶」は「記憶済み」に移ります。北海道は「無視」です。
     </p>
 
     <div class="flex items-end gap-3 mb-4">
@@ -397,6 +400,9 @@ onMounted(() => {
           @click="tab = t.key"
         >
           {{ t.label }} ({{ inTab(t.key).length }})
+        </UButton>
+        <UButton size="xs" variant="ghost" icon="i-lucide-route" to="/way-button-roads" data-test="verify-roads">
+          道の検証{{ undecided ? ` (${undecided})` : '' }}
         </UButton>
         <UButton v-if="remembered.length" size="xs" variant="ghost" icon="i-lucide-map" data-test="roads" @click="showRoads = true">
           記憶済みの道を地図で見る
@@ -469,6 +475,10 @@ onMounted(() => {
                   {{ review.note }}
                   ({{ review.reviewed_by ?? '不明' }} {{ new Date(review.reviewed_at).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }) }})
                   {{ dataNote({ way, review }) }}
+                  <span v-if="roadsToDecide({ way, review }).length" data-test="roads-to-decide">
+                    道の検証:
+                    <NuxtLink v-for="r in roadsToDecide({ way, review })" :key="r" :to="`/way-button-roads?road=${encodeURIComponent(r)}`" class="text-blue-600 dark:text-blue-400 hover:underline mr-2">{{ r }}</NuxtLink>
+                  </span>
                 </p>
                 <p v-else-if="autoReason({ way, review })" class="text-xs text-gray-500" data-test="auto">
                   {{ autoReason({ way, review }) }}

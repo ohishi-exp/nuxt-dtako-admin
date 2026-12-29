@@ -1713,14 +1713,15 @@ autofill の手がかりとして要る。
 - **制限速度のデータ**: `scripts/road-limits/build.py` を `.github/workflows/road-limits.yml` が週 1 回流し、R2 `road-limits/{x}_{y}.json` (0.5 度四方) に置く。
   道の形は OpenStreetMap、制限は JARTIC「交通規制情報」(警察。毎月更新)、無ければ OSM の maxspeed。relay は `index.json` の版が変わると、watch の回で過去の候補も引き直す
   (D1 `net780_analyses.limits`、`fillNet780Limits`)。警察のデータにも OSM にも無い道が全国の 47% (山道が多い)。無い = 制限が無い、ではない
-- **人の印の取り込み**: 「要記憶」「誤検知」→ MCP `get_way_button_roads_to_merge` で線つきで取り出し、**ユーザーと道を検証** → `approve_way_button_roads` で承認 (`approved_at`。印を付け替えると消える) → 承認した印だけを週 1 回の `road-limits.yml` が道路データに結合する (`build.py` の `decide`。制限の書いていない道だけ、
-  出所 4 = アウト / 5 = 押してよい)。結合前も走った線の周り 100m には効き、結合すると道の区間ごとに効く。道路データだけでアウトと分かる「要記憶」が画面の「記憶済み」(`data_judge`)。
-  毎回 D1 の全部の印から作り直すので、印は消さない。**repo もログも公開なので、印の中身 (走った場所) をログに出さない**
-- `free-roads.json` (八木山・鳥栖筑紫野) は承認の仕組みより前に手で足した道。新しい道はここに足さず、印の承認で入れる
+- **道の検証** (`/way-button-roads`、`?road=名前` で直接開く。relay `net780-roads.ts`): 制限の書いていない道を、印の付いた操作から道の名前ごとにまとめ、Google マップで見て「アウト」「押してよい」を決める
+  (D1 `net780_road_decisions`。印とは独立で、印が割れていても決められる)。MCP は `get_way_button_roads` / `decide_way_button_road` (**ユーザーが答えた道だけ**)。
+  週 1 回の `road-limits.yml` が、決めた道のうち走った区間を道路データに取り込む (`build.py` の `decide` = 画面の `decidedLines` と同じ決め方。片方を変えたらもう片方も。出所 4 = アウト / 5 = 押してよい)。
+  道が全部決まった「要記憶」が画面の「記憶済み」。**repo もログも公開なので、走った場所をログに出さない**
+- `free-roads.json` (八木山・鳥栖筑紫野) は承認の仕組みより前に手で足した道。新しい道はここに足さず、道の検証で決める
 - 「要記憶」の道は地図に出る: 経路のモーダルの下敷き (紫) と、一覧の「記憶済みの道を地図で見る」(`WayButtonRoadsMap.vue`、全部の月 + 同じ道で自動検知した場所)。
   線は一覧の応答の `remembered`。Google Map の読み込みは `useGoogleMap`
 - MCP (kyuyo-mcp) は `get_way_buttons` (一覧)・`get_way_button_edits` (編集の差)・`set_way_button_mark` (印、`mcp.write`)。
-  relay の `POST /kintai-relay/net780-ways{,/edits,/review,/to-merge,/approve}` → DO `/cron/net780-ways*` で、画面と同じ処理を呼ぶ
+  relay の `POST /kintai-relay/net780-ways{,/edits,/review,/roads,/decide}` → DO `/cron/net780-ways*` で、画面と同じ処理を呼ぶ
 - `.spd` の読み方は relay (`net780-spd.ts`) と画面の wasm (`ohishi-exp/net780-wasm` の `core/src/spd.rs`、`vendor/` に手で写す) の 2 か所。片方を変えたらもう片方も
 
 ## Cron (VPS / GCE cron の Worker 移行)

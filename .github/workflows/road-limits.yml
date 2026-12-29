@@ -1,7 +1,7 @@
 name: road-limits
 
-# 全国の幹線道路と制限速度に、人の印 (D1 の「要記憶」「誤検知」のうち、検証して承認したものだけ) を結合して、R2 (dtako-uploads/road-limits/) に置く。
-# **repo もログも公開**: 印には走った場所が入っているので、中身をログにも artifact にも出さない。
+# 全国の幹線道路と制限速度に、人の決めた道 (D1 `net780_road_decisions`) を結合して、R2 (dtako-uploads/road-limits/) に置く。
+# **repo もログも公開**: 決めた道には走った場所が入っているので、中身をログにも artifact にも出さない。
 # 使うのは dtako-scraper-relay の「専用・高速ボタンの確認」の判定 (src/net780-limits.ts)。
 # relay の配信は要らない (次の定期の回が index.json の版の違いを見て、過去の候補も引き直す)。
 on:
@@ -11,9 +11,6 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: road-limits
 
 jobs:
   build:
@@ -29,29 +26,33 @@ jobs:
         with:
           node-version: 22
       - run: npm install --no-save --prefix "$RUNNER_TEMP/w" wrangler@4.67.0 >/dev/null
-      - name: 承認済みの印を D1 から読む (件数だけをログに出す)
+      - name: 人の決めた道を D1 から読む (件数だけをログに出す)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         working-directory: workers/dtako-scraper-relay
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/w/node_modules/.bin/wrangler" d1 execute dtako-admin-uploads-catalog --remote --json --command \
-            "SELECT r.status, r.button, r.start, a.tracks FROM net780_way_reviews r JOIN net780_analyses a ON a.comp_id = r.comp_id AND a.operation_no = r.operation_no WHERE r.approved_at IS NOT NULL AND r.status IN ('remember', 'false_positive') AND a.tracks IS NOT NULL" \
-            > "$RUNNER_TEMP/d1.json" 2>/dev/null || { echo "::error::D1 を読めませんでした"; exit 1; }
-          python - "$RUNNER_TEMP/d1.json" "$RUNNER_TEMP/marks.json" <<'PY'
-          import json, sys
-          rows = json.load(open(sys.argv[1]))[0]["results"]
-          marks = [
-              {"status": r["status"], "points": t["points"]}
-              for r in rows
+          d1() { "$RUNNER_TEMP/w/node_modules/.bin/wrangler" d1 execute dtako-admin-uploads-catalog --remote --json --command "$1" 2>/dev/null; }
+          d1 "SELECT comp_id, road, status, marks FROM net780_road_decisions ORDER BY id" > "$RUNNER_TEMP/roads.json" || { echo "::error::D1 を読めませんでした"; exit 1; }
+          d1 "SELECT comp_id, operation_no, tracks FROM net780_analyses WHERE tracks IS NOT NULL AND tracks <> '[]'" > "$RUNNER_TEMP/tracks.json" || { echo "::error::D1 を読めませんでした"; exit 1; }
+          python - <<'PY'
+          import json, os
+          tmp = os.environ["RUNNER_TEMP"]
+          load = lambda name: json.load(open(f"{tmp}/{name}.json"))[0]["results"]
+          tracks = {
+              (r["comp_id"], r["operation_no"], t["button"], t["start"]): t["points"]
+              for r in load("tracks")
               for t in json.loads(r["tracks"])
-              if t["button"] == r["button"] and t["start"] == r["start"]
-          ]
-          json.dump(marks, open(sys.argv[2], "w"))
-          print(f"印 {len(marks)} 件")
+          }
+          out = []
+          for d in load("roads"):
+              keys = [(d["comp_id"], m["operation_no"], m["button"], m["start"]) for m in json.loads(d["marks"])]
+              out.append({"road": d["road"], "status": d["status"], "tracks": [tracks[k] for k in keys if k in tracks]})
+          json.dump(out, open(f"{tmp}/decisions.json", "w"))
+          print(f"人の決めた道 {len(out)} 件")
           PY
       - name: 作る
-        run: JOBS=2 MARKS="$RUNNER_TEMP/marks.json" python scripts/road-limits/build.py "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
+        run: JOBS=2 DECISIONS="$RUNNER_TEMP/decisions.json" python scripts/road-limits/build.py "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
       - name: R2 に置く (index.json は最後。途中で落ちても、relay は前の版のまま動く)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

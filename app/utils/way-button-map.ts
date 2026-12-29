@@ -17,3 +17,14 @@ export function trackPaths(points: TrackPoint[]): { lat: number, lng: number }[]
   })
   return paths
 }
+
+/** 道路データの 1 本 (1e-5 度の整数で [経度, 緯度, 差分経度, 差分緯度, ...]) を地図の線にする。 */
+export function roadLine(shape: number[]): { lat: number, lng: number }[] {
+  let x = 0
+  let y = 0
+  return Array.from({ length: shape.length / 2 }, (_, i) => {
+    x += shape[i * 2]!
+    y += shape[i * 2 + 1]!
+    return { lat: y / 1e5, lng: x / 1e5 }
+  })
+}
