@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { getWayButtonEditsTool, getWayButtonsTool, setWayButtonMarkTool } from "../src/mcp/tools";
+import { getWayButtonEditsTool, getWayButtonRoadsToAddTool, getWayButtonsTool, setWayButtonMarkTool } from "../src/mcp/tools";
 import type { Env } from "../src/env";
 
 const NO = "2601050500000000000101";
@@ -55,8 +55,19 @@ describe("get_way_buttons", () => {
     expect(res.candidates.map((c) => c.mark)).toEqual(["open", "remember", "ignore", "confirmed"]);
     expect(res.candidates[1]).toEqual({
       operation_no: NO, driver_cds: ["11"], button: "専用", start: "2026-01-05 10:00:00", end: "2026-01-05 12:00:00",
-      start_kmh: 60, max_kmh: 72, over_secs: 30, lat: 33.6, lon: 130.4, mark: "remember", note: "国道",
+      start_kmh: 60, max_kmh: 72, over_secs: 30, lat: 33.6, lon: 130.4, mark: "remember", marked_by_human: true, note: "国道",
     });
+  });
+
+  it("人の印が無ければ自動の区分に入れる。人の印が先で、北海道より自動が先", async () => {
+    const auto = { auto: "confirmed", on_road: false };
+    const { env } = setup({
+      operations: [{ operation_no: NO, driver_cds: ["11"], ways: [way("09:00:00", auto), way("10:00:00", auto), way("11:00:00", { ...auto, lat: 43, lon: 141.3 })] }],
+      reviews: [review("10:00:00", "remember")],
+    });
+    const { candidates } = await getWayButtonsTool.execute(env, { month: "2026-01" });
+    expect(candidates.map((c) => [c.mark, c.marked_by_human])).toEqual([["confirmed", false], ["remember", true], ["confirmed", false]]);
+    expect(candidates[0]).not.toHaveProperty("auto");
   });
 
   it("区分で絞っても counts は全体のまま。mark は relay へ送らない", async () => {
@@ -73,6 +84,10 @@ describe("get_way_button_edits / set_way_button_mark", () => {
     const edits = setup({ operation_no: NO, edits: [] });
     expect(await getWayButtonEditsTool.execute(edits.env, { operation_no: NO })).toEqual({ operation_no: NO, edits: [] });
     expect(edits.sent()).toEqual(["/kintai-relay/net780-ways/edits", { operation_no: NO }]);
+
+    const roads = setup({ added: 1, pending: [] });
+    expect(await getWayButtonRoadsToAddTool.execute(roads.env, {})).toEqual({ added: 1, pending: [] });
+    expect(roads.sent()).toEqual(["/kintai-relay/net780-ways/to-add", {}]);
 
     const mark = setup({ review: null });
     const args = { operation_no: NO, button: "専用" as const, start: "2026-01-05 09:00:00", status: null, note: "" };

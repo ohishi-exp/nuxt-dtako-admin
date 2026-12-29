@@ -1713,6 +1713,7 @@ describe("ALL_TOOLS", () => {
     // 専用・高速ボタンの確認の一覧と編集の差。relay の D1 と社内のイベントを読むだけ
     "get_way_buttons",
     "get_way_button_edits",
+    "get_way_button_roads_to_add",
     // 畳んだ結果を読むだけ (Refs ohishi-exp/rust-ichibanboshi#205 の 23)。受け側に
     // POST が無く、この tool にも apply 相当の引数が無いので write 側に置かない
     "get_kintai_day_summaries",

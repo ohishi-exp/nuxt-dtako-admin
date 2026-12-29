@@ -290,8 +290,8 @@ export default {
     }
 
     // 「専用・高速ボタンの確認」の一覧・編集の差・印 (kyuyo-mcp の get_way_buttons / get_way_button_edits /
-    // set_way_button_mark)。印は D1 を書くので、書き込み権限の関門は kyuyo-mcp 側 (`mcp.write`)
-    const ways = /^\/kintai-relay\/net780-ways(\/edits|\/review)?$/.exec(url.pathname);
+    // set_way_button_mark / get_way_button_roads_to_add)。印は D1 を書くので、書き込み権限の関門は kyuyo-mcp 側 (`mcp.write`)
+    const ways = /^\/kintai-relay\/net780-ways(\/edits|\/review|\/to-add)?$/.exec(url.pathname);
     if (ways && request.method === "POST") {
       return forwardReadOnlyToRelayDo(request, env, `/cron/net780-ways${ways[1] ?? ""}`);
     }
