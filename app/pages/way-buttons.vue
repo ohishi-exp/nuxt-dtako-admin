@@ -29,7 +29,18 @@ interface WayOperation {
   ways: WayUse[] | null
   error: string | null
 }
-interface WaysResponse { month: string, highway_year: number, operations: WayOperation[] }
+type ReviewStatus = 'confirmed' | 'false_positive'
+/** 人が付けた印。無ければ未確認 */
+interface WayReview {
+  operation_no: string
+  button: string
+  start: string
+  status: ReviewStatus
+  note: string
+  reviewed_by: string | null
+  reviewed_at: string
+}
+interface WaysResponse { month: string, highway_year: number, operations: WayOperation[], reviews: WayReview[] }
 
 const now = new Date()
 const month = ref(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`)
@@ -43,8 +54,51 @@ const runMessage = ref<{ ok: boolean, text: string } | null>(null)
 const driverNames = ref(new Map<string, string>())
 
 const candidates = computed(() => (data.value?.operations ?? []).flatMap(op =>
-  (op.ways ?? []).filter(w => w.verdict === 'candidate').map(way => ({ op, way })),
+  (op.ways ?? []).filter(w => w.verdict === 'candidate').map(way => ({
+    op,
+    way,
+    review: data.value!.reviews.find(r => r.operation_no === op.operation_no && r.button === way.button && r.start === way.start) ?? null,
+  })),
 ))
+type Candidate = (typeof candidates.value)[number]
+
+const TABS = [
+  { key: 'open', label: '未確認' },
+  { key: 'confirmed', label: '確認済み' },
+  { key: 'false_positive', label: '誤検知' },
+] as const
+const tab = ref<(typeof TABS)[number]['key']>('open')
+const inTab = (key: string) => candidates.value.filter(c => (c.review?.status ?? 'open') === key)
+const shown = computed(() => inTab(tab.value))
+
+const savingKey = ref<string | null>(null)
+const saveError = ref<string | null>(null)
+const keyOf = ({ op, way }: Candidate) => `${op.operation_no}-${way.button}-${way.start}`
+
+/** 印を付ける・直す・外す (null)。メモはどの印でも残せるが、外すと消える。 */
+async function saveReview(c: Candidate, status: ReviewStatus | null, note: string) {
+  savingKey.value = keyOf(c)
+  saveError.value = null
+  const target = { operation_no: c.op.operation_no, button: c.way.button, start: c.way.start }
+  try {
+    const { review } = await $fetch<{ review: WayReview | null }>('/restraint-api/net780-ways/review', {
+      method: 'PUT', headers: viewerHeaders(), body: { ...target, status, note },
+    })
+    const rest = data.value!.reviews.filter(r => r !== c.review)
+    data.value!.reviews = review ? [...rest, review] : rest
+  }
+  catch (e) {
+    saveError.value = describeCaughtError(e, 'もう一度押してください')
+  }
+  finally {
+    savingKey.value = null
+  }
+}
+
+function editNote(c: Candidate) {
+  const note = window.prompt('メモ (500 文字まで)', c.review!.note)
+  if (note !== null) saveReview(c, c.review!.status, note)
+}
 /** 経路を開いている操作 */
 const track = ref<{ operationNo: string, start: string, end: string } | null>(null)
 const analyzed = computed(() => data.value?.operations.filter(o => o.ways).length ?? 0)
@@ -156,7 +210,23 @@ onMounted(() => {
         <span v-if="failed.length" class="text-amber-600 dark:text-amber-400">・ 生データを取れていない運行 {{ failed.length }} 件</span>
       </p>
 
-      <div v-if="candidates.length" class="overflow-x-auto">
+      <div class="flex flex-wrap items-center gap-2 mb-3">
+        <UButton
+          v-for="t in TABS"
+          :key="t.key"
+          size="xs"
+          :variant="tab === t.key ? 'solid' : 'outline'"
+          :data-test="`tab-${t.key}`"
+          @click="tab = t.key"
+        >
+          {{ t.label }} ({{ inTab(t.key).length }})
+        </UButton>
+      </div>
+      <p v-if="saveError" class="text-sm text-red-600 dark:text-red-400 mb-3" data-test="save-error">
+        {{ saveError }}
+      </p>
+
+      <div v-if="shown.length" class="overflow-x-auto">
         <table class="w-full text-sm whitespace-nowrap">
           <thead class="text-left text-gray-500">
             <tr>
@@ -167,11 +237,12 @@ onMounted(() => {
               <th class="pr-4">最高</th>
               <th class="pr-4">65km/h 超</th>
               <th class="pr-4">場所</th>
-              <th>運行</th>
+              <th class="pr-4">運行</th>
+              <th>確認</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="{ op, way } in candidates" :key="`${op.operation_no}-${way.button}-${way.start}`" class="border-t border-gray-200 dark:border-gray-800">
+            <tr v-for="{ op, way, review } in shown" :key="`${op.operation_no}-${way.button}-${way.start}`" class="border-t border-gray-200 dark:border-gray-800">
               <td class="pr-4 py-1">{{ way.start }}</td>
               <td class="pr-4">{{ driverLabel(op.driver_cds) }}</td>
               <td class="pr-4">{{ way.button }}</td>
@@ -194,15 +265,55 @@ onMounted(() => {
                   class="text-blue-600 dark:text-blue-400 hover:underline"
                 >押した地点</a>
               </td>
-              <td>
+              <td class="pr-4">
                 <NuxtLink :to="`/operations/${op.operation_no}`" class="text-blue-600 dark:text-blue-400 hover:underline">
                   詳細
                 </NuxtLink>
+              </td>
+              <td class="py-1">
+                <div class="flex items-center gap-1">
+                  <UButton
+                    v-if="review?.status !== 'confirmed'"
+                    size="xs"
+                    variant="outline"
+                    :disabled="savingKey !== null"
+                    data-test="confirm"
+                    @click="saveReview({ op, way, review }, 'confirmed', review?.note ?? '')"
+                  >
+                    確認済み
+                  </UButton>
+                  <UButton
+                    v-if="review?.status !== 'false_positive'"
+                    size="xs"
+                    variant="outline"
+                    color="neutral"
+                    :disabled="savingKey !== null"
+                    data-test="false-positive"
+                    @click="saveReview({ op, way, review }, 'false_positive', review?.note ?? '')"
+                  >
+                    誤検知
+                  </UButton>
+                  <template v-if="review">
+                    <UButton size="xs" variant="ghost" color="neutral" :disabled="savingKey !== null" data-test="reopen" @click="saveReview({ op, way, review }, null, '')">
+                      未確認に戻す
+                    </UButton>
+                    <UButton size="xs" variant="ghost" color="neutral" :disabled="savingKey !== null" data-test="note" @click="editNote({ op, way, review })">
+                      メモ
+                    </UButton>
+                  </template>
+                </div>
+                <p v-if="review" class="text-xs text-gray-500 whitespace-normal" data-test="review">
+                  {{ review.note }}
+                  ({{ review.reviewed_by ?? '不明' }} {{ new Date(review.reviewed_at).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }) }})
+                </p>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
+      <p v-else class="text-sm text-gray-500">
+        この区分の候補はありません。
+      </p>
 
       <details v-if="failed.length" class="mt-4 text-sm">
         <summary class="cursor-pointer text-gray-600 dark:text-gray-300">生データを取れていない運行</summary>

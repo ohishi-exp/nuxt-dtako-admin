@@ -127,7 +127,9 @@ function setup(zips: Record<string, ArrayBuffer | Error | undefined>) {
   };
   const rows = () => db.all("SELECT * FROM net780_analyses ORDER BY ended_at DESC");
   const get = (month: string): Promise<Response> => relay.handleNet780Ways({ compId: COMP }, new URL(`https://x/?month=${month}`));
-  return { db, bucket, store, read, post, drain, call, rows, get };
+  const review = (body: unknown, viewerEmail = "a@example.com"): Promise<Response> =>
+    relay.handleNet780WayReview({ compId: COMP, viewerEmail }, new Request("https://x/", { method: "PUT", body: JSON.stringify(body) }));
+  return { review, db, bucket, store, read, post, drain, call, rows, get };
 }
 /** 中身の違う zip (内容のハッシュが保存先になる) */
 const zip = (n: number) => new Uint8Array([n]).buffer;
@@ -288,5 +290,32 @@ describe("GET /restraint-api/net780-ways", () => {
     });
     expect(((await (await get("2026-02")).json()) as { operations: unknown[] }).operations).toEqual([]);
     expect((await get("2026-13")).status).toBe(400);
+  });
+});
+
+describe("PUT /restraint-api/net780-ways/review", () => {
+  const target = { operation_no: op(3), button: "専用", start: "2026-01-18 06:00:00" };
+  const reviews = async (get: (m: string) => Promise<Response>) => ((await (await get("2026-01")).json()) as { reviews: unknown[] }).reviews;
+
+  it("印とメモを付け、後から直し、外せる。判定をやり直しても残る", async () => {
+    const { call, review, get, db } = setup({ [op(3)]: zip(3) });
+    await call();
+    expect(await reviews(get)).toEqual([]);
+
+    expect((await review({ ...target, status: "false_positive", note: " 西名阪 " })).status).toBe(200);
+    expect(await reviews(get)).toMatchObject([{ ...target, status: "false_positive", note: "西名阪", reviewed_by: "a@example.com" }]);
+
+    await review({ ...target, status: "confirmed" }, "b@example.com");
+    db.exec("UPDATE net780_analyses SET ways = NULL, attempts = 0");
+    expect(await reviews(get)).toMatchObject([{ ...target, status: "confirmed", note: "", reviewed_by: "b@example.com" }]);
+
+    expect(await (await review({ ...target, status: null })).json()).toEqual({ review: null });
+    expect(await reviews(get)).toEqual([]);
+  });
+
+  it("調べていない運行は 404、本文が不正なら 400", async () => {
+    const { review } = setup({});
+    expect((await review({ ...target, status: "confirmed" })).status).toBe(404);
+    expect((await review({ ...target, status: "x" })).status).toBe(400);
   });
 });
