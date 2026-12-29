@@ -200,7 +200,7 @@ import {
   type Net780WatchOperation,
   pickWatchOperations,
 } from "./net780-watch";
-import n06Highways from "./n06-highways.json";
+import highways from "./highways.json";
 import {
   annotateFoldStaleness,
   clearRunningPointer,
@@ -3356,7 +3356,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       )
       .all<Net780PendingRow>();
 
-    const index = buildHighwayIndex(n06Highways);
+    const index = buildHighwayIndex(highways);
     const jobState = this.makeTheearthLoginJobState();
     let tried = 0;
     let failed = 0;
@@ -3479,7 +3479,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       .all<{ operation_no: string; driver_cds: string; started_at: string; ended_at: string; ways: string | null; error: string | null }>();
     return Response.json({
       month,
-      highway_year: n06Highways.year,
+      highway_year: highways.year,
       operations: results.map((r) => ({ ...r, driver_cds: JSON.parse(r.driver_cds), ways: r.ways && JSON.parse(r.ways) })),
     });
   }

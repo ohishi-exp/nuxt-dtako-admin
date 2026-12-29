@@ -5,10 +5,13 @@
  *
  * 車載機は道路区分ごとに速度警告の線を持ち (`.cfg` の `SPWARN_WAY1〜3_START`)、一般道は 65km/h、高速道・専用道は
  * 90km/h の設定が使われている。一般道で「専用」を押すと 65km/h を超えても警告が出ず、theearth の速度の評価も
- * 満点のままになる。そこで **自動車専用道の上に居ないのに 65km/h を超えて走った操作**を確認候補にする。
+ * 満点のままになる。そこで **押してから切るまで一度も自動車専用道に乗らず、65km/h を超えて走った操作**を確認候補にする。
  * 出せるのは場所と速度までで、意図は分からない。次は候補に混ざり得る:
  * - 標識で制限が 70〜80km/h に上がっている一般道
- * - 道路データ (`n06-highways.json`) の基準日より後に開通した専用道
+ * - 道路データ (`highways.json`) の基準日より後に開通した専用道
+ *
+ * **一部でも専用道に乗っていたら候補にしない** (`partial`)。31 運行で数えると、専用道の手前で押した・降りてから切り忘れた
+ * 正しい操作が候補の 8 割を占めていた (57 回 → 10 回、2026-12-29)。
  *
  * ## 元の時刻を残す理由
  *
@@ -30,9 +33,6 @@ import { Net780SpdError, parseSpd, recordStarts, SPD_SAMPLE_SECONDS, wallString 
 export const GENERAL_ROAD_WARN_KMH = 65;
 /** 路線外の 65km/h 超がこの秒数以上なら確認候補。車載機の一般道の猶予 (`SPWARN_WAY1_EXT_SEC`) と同じ。 */
 const CANDIDATE_SECS = 5;
-/** 大半が路線上の区間は、路線外の 65km/h 超がこの秒数以上のときだけ候補 (高速を降りた後の押しっぱなし)。
- *  乗り口の手前や GPS の抜けで、正しい高速でも 1 区間に 200 秒ほどは付く (実測 1 運行)。 */
-const LEFT_ON_SECS = 300;
 /** 路線からこの距離 (m) 以内なら路線上とみなす。実測のずれは中央値 6〜14m。 */
 const ON_ROUTE_M = 50;
 /** 停車・ボタン操作の前後は 1 秒ごとに GPS が並ぶので、この秒数で 1 点に畳んで数える。 */
@@ -42,7 +42,7 @@ const HEADER_BYTES = 256;
 const M_PER_DEG = 111_320;
 const CELL_DEG = 0.01;
 
-/** `scripts/n06/build.mjs` の出力。 */
+/** `scripts/highways/build.mjs` の出力。 */
 export interface HighwayData {
   year: number;
   /** 1 本 = 1e-5 度の整数で [経度, 緯度, 差分経度, 差分緯度, ...] */
@@ -149,12 +149,13 @@ function pairs(events: readonly EvdEvent[], on: number, off: number, endTs: numb
 }
 
 /**
- * - `candidate`: 路線上に居ないのに 65km/h を超えた
- * - `record`: 路線上に居ないが、65km/h はほぼ超えていない (押し間違いなど)
- * - `ok`: 路線上
+ * - `candidate`: 一度も路線に乗らず、65km/h を超えた
+ * - `record`: 一度も路線に乗っていないが、65km/h はほぼ超えていない (押し間違いなど)
+ * - `partial`: 路線に乗ったが、路線外のほうが長い (手前で押した・降りた後の切り忘れ)
+ * - `ok`: 半分以上が路線上
  * - `unknown`: 区間に GPS が無く、場所を確かめられない
  */
-export type WayVerdict = "candidate" | "record" | "ok" | "unknown";
+export type WayVerdict = "candidate" | "record" | "partial" | "ok" | "unknown";
 
 export interface WayUse {
   button: string;
@@ -221,10 +222,10 @@ export function analyzeNet780(files: Net780Files, index: HighwayIndex): Net780An
     // GPS はボタン操作の 1 秒後に付くことがあるので、終わりを 1 秒延ばす
     const inside = gps.filter((p) => p.ts >= start && p.ts <= end + 1);
     const points = [...new Map(inside.map((p) => [Math.floor(p.ts / GPS_BUCKET_SECS), p])).values()];
-    const mostlyOn = points.filter((p) => p.onRoute).length * 2 >= points.length;
-    let verdict: WayVerdict = mostlyOn ? "ok" : "record";
+    const on = points.filter((p) => p.onRoute).length;
+    let verdict: WayVerdict = overSecs >= CANDIDATE_SECS ? "candidate" : "record";
     if (!points.length) verdict = "unknown";
-    else if (overSecs >= (mostlyOn ? LEFT_ON_SECS : CANDIDATE_SECS)) verdict = "candidate";
+    else if (on > 0) verdict = on * 2 >= points.length ? "ok" : "partial";
 
     return {
       button,
