@@ -172,9 +172,21 @@ export interface WayUse {
   lon: number | null;
 }
 
+/** [押してからの秒, 緯度, 経度, 前の点からここまでの最高速度 (km/h)] */
+export type TrackPoint = [secs: number, lat: number, lon: number, kmh: number];
+
+/** 候補の、押してから切るまでに走った線。zip は 7 日で消えるので、この部分だけ残す。 */
+export interface WayTrack {
+  button: string;
+  start: string;
+  points: TrackPoint[];
+}
+
 export interface Net780Analysis {
   /** 「専用」「高速」の判定 (押した順) */
   ways: WayUse[];
+  /** 確認候補の線だけ (場所で自動で仕分けるための材料) */
+  tracks: WayTrack[];
   /** 車載器の記録そのままの区間 [名前, 開始, 終了] (ボタンと `運転`、開始の順)。編集された行と比べるために残す */
   origin: Array<[name: string, start: string, end: string]>;
 }
@@ -204,6 +216,7 @@ export function analyzeNet780(files: Net780Files, index: HighwayIndex): Net780An
     b.speeds.flatMap((v, i) => (v === null ? [] : [{ t: b.t0 + i * SPD_SAMPLE_SECONDS, kmh: v / 10 }])),
   );
 
+  const tracks: WayTrack[] = [];
   const judge = (button: string, start: number, end: number): WayUse => {
     let startKmh: number | null = null;
     let max = 0;
@@ -227,6 +240,19 @@ export function analyzeNet780(files: Net780Files, index: HighwayIndex): Net780An
     if (!points.length) verdict = "unknown";
     else if (on > 0) verdict = on * 2 >= points.length ? "ok" : "partial";
 
+    if (verdict === "candidate") {
+      let i = speeds.findIndex((s) => s.t >= start); // 点も速度も時刻順なので、前から進めるだけで足りる
+      tracks.push({
+        button,
+        start: wallString(start),
+        points: points.map((p) => {
+          let kmh = 0;
+          for (; i < speeds.length && speeds[i].t <= p.ts; i++) kmh = Math.max(kmh, speeds[i].kmh);
+          return [p.ts - start, Number(p.lat.toFixed(5)), Number(p.lon.toFixed(5)), kmh];
+        }),
+      });
+    }
+
     return {
       button,
       start: wallString(start),
@@ -249,6 +275,7 @@ export function analyzeNet780(files: Net780Files, index: HighwayIndex): Net780An
       .filter((b) => b.name === "専用" || b.name === "高速")
       .sort((a, b) => a.s - b.s)
       .map((b) => judge(b.name, b.s, b.e)),
+    tracks,
     origin: [...buttons, ...drives].sort((a, b) => a.s - b.s).map((b) => [b.name, wallString(b.s), wallString(b.e)]),
   };
 }
