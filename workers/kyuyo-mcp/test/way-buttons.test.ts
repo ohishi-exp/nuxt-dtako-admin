@@ -81,6 +81,20 @@ describe("get_way_buttons", () => {
     expect(outs).toBe(2);
   });
 
+  it("乗務員CD が 0 の運行は「無視」でアウトに数えない。人の印があればそちらが先", async () => {
+    const out = { judge: "out" };
+    const { env } = setup({
+      operations: [
+        { operation_no: NO, driver_cds: ["0"], ways: [way("09:00:00", out), way("10:00:00", out)] },
+        { operation_no: "2601050500000000000202", driver_cds: ["0", "11"], ways: [way("09:00:00", out)] },
+      ],
+      reviews: [review("10:00:00", "confirmed")],
+    });
+    const { candidates, outs } = await getWayButtonsTool.execute(env, { month: "2026-01" });
+    expect(candidates.map((c) => c.mark)).toEqual(["ignore", "confirmed", "confirmed"]);
+    expect(outs).toBe(2);
+  });
+
   it("「誤検知」の候補だけ、例外かを確かめる道を返す", async () => {
     const unknown = { judge: "out", data_judge: "out", unspecified_roads: ["国道7号"] };
     const { env } = setup({

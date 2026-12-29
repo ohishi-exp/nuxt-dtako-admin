@@ -82,11 +82,14 @@ const TABS = [
 const tab = ref<(typeof TABS)[number]['key']>('open')
 /** 北海道 (青森の下北半島は除く。relay の `net780-review.ts` の `inHokkaido` と同じ)。一般道でも 65km/h を超えて流れるので、印が無くても「無視」に入れる。 */
 const inHokkaido = ({ lat, lon }: WayUse) => lat !== null && lon !== null && (lat > 41.56 || (lat > 41.35 && lon < 140.8))
+/** 乗務員CD が全員「0」= 誰の運行か分からない (relay の `net780-review.ts` の `noDriver` と同じ)。印が無くても「無視」に入れる。 */
+const noDriver = (op: WayOperation) => op.driver_cds.every(cd => cd === '0')
 /** 今の区分。人が付けた印が先 */
-const statusOf = ({ way, review }: Candidate): (typeof TABS)[number]['key'] => (review?.status === 'remember' && way.data_judge === 'out' ? 'remembered' : review?.status) ?? (inHokkaido(way) ? 'ignore' : way.judge === 'out' ? 'confirmed' : way.judge === 'ok' ? 'false_positive' : 'open')
+const statusOf = ({ op, way, review }: Candidate): (typeof TABS)[number]['key'] => (review?.status === 'remember' && way.data_judge === 'out' ? 'remembered' : review?.status) ?? (noDriver(op) || inHokkaido(way) ? 'ignore' : way.judge === 'out' ? 'confirmed' : way.judge === 'ok' ? 'false_positive' : 'open')
 /** 印が無いのに未確認でない理由 */
-function autoReason({ way, review }: Pick<Candidate, 'way' | 'review'>): string {
+function autoReason({ op, way, review }: Candidate): string {
   if (review) return ''
+  if (noDriver(op)) return '乗務員CD が 0 のため自動'
   if (inHokkaido(way)) return '北海道のため自動'
   if (way.judge === 'out') return '制限 65km/h 以下の道で超えたため自動'
   if (way.judge === 'ok') return '押してよい道だけで超えたため自動'
@@ -339,7 +342,7 @@ onMounted(() => {
       「専用」「高速」を押してから切るまで一度も自動車専用道に乗らず、65km/h (一般道の警告の設定値) を 5 秒以上超えた操作の一覧です。
       手前で押した・降りた後に切り忘れた操作は出ません。終わった運行を 6 時間ごとに調べて足しています。
       制限 65km/h 以下の道と、制限速度の指定が無い一般道 (法定 60km/h) で超えたら自動で「確認済み」(アウト)、制限 70km/h 以上の道だけなら自動で「誤検知」に入ります。
-      間違ってアウトになったら「誤検知」を付けてください。同じ所を走った操作も外れます。北海道は「無視」です。
+      間違ってアウトになったら「誤検知」を付けてください。同じ所を走った操作も外れます。北海道と、乗務員CD が 0 の運行は「無視」です。
     </p>
 
     <div class="flex items-end gap-3 mb-4">
@@ -475,8 +478,8 @@ onMounted(() => {
                     <NuxtLink v-for="r in roadsToDecide({ way, review })" :key="r" :to="`/way-button-roads?road=${encodeURIComponent(r)}`" class="text-blue-600 dark:text-blue-400 hover:underline mr-2">{{ r }}</NuxtLink>
                   </span>
                 </p>
-                <p v-else-if="autoReason({ way, review })" class="text-xs text-gray-500" data-test="auto">
-                  {{ autoReason({ way, review }) }}
+                <p v-else-if="autoReason({ op, way, review })" class="text-xs text-gray-500" data-test="auto">
+                  {{ autoReason({ op, way, review }) }}
                 </p>
               </td>
             </tr>

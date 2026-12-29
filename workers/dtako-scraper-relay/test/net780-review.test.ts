@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inHokkaido, parseNet780Review, REVIEW_NOTE_MAX } from "../src/net780-review";
+import { inHokkaido, noDriver, parseNet780Review, REVIEW_NOTE_MAX } from "../src/net780-review";
 
 const ok = { operation_no: "2601050500000000000101", button: "高速", start: "2026-01-05 09:00:00", status: "confirmed" };
 
@@ -36,5 +36,16 @@ describe("inHokkaido", () => {
     [43, null, false],
   ])("%s, %s → %s", (lat, lon, want) => {
     expect(inHokkaido({ lat, lon })).toBe(want);
+  });
+});
+
+describe("noDriver", () => {
+  it.each([
+    [["0"], true],
+    [["0", "0"], true],
+    [["0", "11"], false], // 片方でも分かれば数える
+    [["10"], false],
+  ])("%j → %s", (cds, want) => {
+    expect(noDriver(cds)).toBe(want);
   });
 });

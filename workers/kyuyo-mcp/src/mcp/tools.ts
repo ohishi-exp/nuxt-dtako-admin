@@ -33,7 +33,7 @@ import {
   type GcpShiftOverlap,
 } from "../../../dtako-scraper-relay/src/gcp-day-summaries";
 import { OPE_NO_RE, START_OPE_RE } from "../../../dtako-scraper-relay/src/theearth-report-client";
-import { inHokkaido, NET780_REVIEW_STATUSES, REVIEW_NOTE_MAX } from "../../../dtako-scraper-relay/src/net780-review";
+import { inHokkaido, noDriver, NET780_REVIEW_STATUSES, REVIEW_NOTE_MAX } from "../../../dtako-scraper-relay/src/net780-review";
 import { CRON_BATCH_MAX_ITEMS } from "../../../dtako-scraper-relay/src/cron-batch";
 import {
   SCRAPE_ERROR_LIST_DEFAULT_LIMIT,
@@ -4241,7 +4241,7 @@ export const getWayButtonsTool = {
     "remember (要記憶 = 検知は正しい。同じ道は次から自動でアウト) / false_positive (誤検知 = 押してよい道。同じ道は次から数えない) / ignore (無視)。" +
     "roads_to_decide は、「誤検知」を付けた、制限速度の指定が無い道 (押してよい例外かを get_way_button_roads で検証する)。" +
     "**アウトの回数は confirmed + remember (outs)。** 人の印が無い候補は自動で決まる (画面と同じ。marked_by_human が false): " +
-    "北海道は ignore、制限 65km/h 以下の道か、制限速度の指定が無い一般道 (法定 60km/h とみなす) で超えたら confirmed、制限 70km/h 以上など押してよい道だけなら false_positive。" +
+    "北海道と、乗務員CD が 0 (誰の運行か分からない) は ignore、制限 65km/h 以下の道か、制限速度の指定が無い一般道 (法定 60km/h とみなす) で超えたら confirmed、制限 70km/h 以上など押してよい道だけなら false_positive。" +
     "counts は絞り込む前の区分ごとの件数、pending_operations はまだ判定できていない運行の数。読むだけ。",
   inputSchema: getWayButtonsArgs,
   execute: async (env: Env, { mark, ...body }: z.infer<typeof getWayButtonsArgs>) => {
@@ -4258,7 +4258,7 @@ export const getWayButtonsTool = {
             driver_cds: op.driver_cds,
             ...w,
             over_secs: off_route_over_secs,
-            mark: review?.status ?? (inHokkaido(w) ? "ignore" : judge === "out" ? "confirmed" : judge === "ok" ? "false_positive" : "open"),
+            mark: review?.status ?? (noDriver(op.driver_cds) || inHokkaido(w) ? "ignore" : judge === "out" ? "confirmed" : judge === "ok" ? "false_positive" : "open"),
             marked_by_human: !!review,
             note: review?.note ?? "",
             roads_to_decide: review?.status === "false_positive" ? unspecified_roads ?? [] : [],
