@@ -25,7 +25,7 @@ interface WayOperation {
   operation_no: string
   driver_cds: string[]
   started_at: string
-  /** null = 生データを取れていない (理由は error) */
+  /** null = まだ解析していない (error があれば失敗、無ければ順番待ち) */
   ways: WayUse[] | null
   error: string | null
 }
@@ -42,7 +42,8 @@ const candidates = computed(() => (data.value?.operations ?? []).flatMap(op =>
   (op.ways ?? []).filter(w => w.verdict === 'candidate').map(way => ({ op, way })),
 ))
 const analyzed = computed(() => data.value?.operations.filter(o => o.ways).length ?? 0)
-const failed = computed(() => data.value?.operations.filter(o => !o.ways) ?? [])
+const waiting = computed(() => data.value?.operations.filter(o => !o.ways && !o.error).length ?? 0)
+const failed = computed(() => data.value?.operations.filter(o => !o.ways && o.error) ?? [])
 
 function driverLabel(cds: string[]): string {
   return cds.map(cd => driverNames.value.get(cd) ?? cd).join('・')
@@ -114,6 +115,7 @@ onMounted(() => {
     <template v-if="data">
       <p class="text-sm mb-3" data-test="summary">
         調べた運行 {{ analyzed }} 件 ・ 確認候補 {{ candidates.length }} 回
+        <span v-if="waiting">・ これから調べる運行 {{ waiting }} 件</span>
         <span v-if="failed.length" class="text-amber-600 dark:text-amber-400">・ 生データを取れていない運行 {{ failed.length }} 件</span>
       </p>
 
