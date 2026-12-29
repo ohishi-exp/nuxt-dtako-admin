@@ -29,7 +29,7 @@ interface WayOperation {
   ways: WayUse[] | null
   error: string | null
 }
-type ReviewStatus = 'confirmed' | 'false_positive'
+type ReviewStatus = 'confirmed' | 'false_positive' | 'remember'
 /** 人が付けた印。無ければ未確認 */
 interface WayReview {
   operation_no: string
@@ -66,6 +66,7 @@ const TABS = [
   { key: 'open', label: '未確認' },
   { key: 'confirmed', label: '確認済み' },
   { key: 'false_positive', label: '誤検知' },
+  { key: 'remember', label: '要記憶' },
 ] as const
 const tab = ref<(typeof TABS)[number]['key']>('open')
 const inTab = (key: string) => candidates.value.filter(c => (c.review?.status ?? 'open') === key)
@@ -75,8 +76,8 @@ const savingKey = ref<string | null>(null)
 const saveError = ref<string | null>(null)
 const keyOf = ({ op, way }: Candidate) => `${op.operation_no}-${way.button}-${way.start}`
 
-/** 印を付ける・直す・外す (null)。メモはどの印でも残せるが、外すと消える。 */
-async function saveReview(c: Candidate, status: ReviewStatus | null, note: string) {
+/** 印を付ける・直す・外す (null)。メモはどの印でも残せるが、外すと消える。保存できたら true。 */
+async function saveReview(c: Candidate, status: ReviewStatus | null, note: string): Promise<boolean> {
   savingKey.value = keyOf(c)
   saveError.value = null
   const target = { operation_no: c.op.operation_no, button: c.way.button, start: c.way.start }
@@ -86,21 +87,79 @@ async function saveReview(c: Candidate, status: ReviewStatus | null, note: strin
     })
     const rest = data.value!.reviews.filter(r => r !== c.review)
     data.value!.reviews = review ? [...rest, review] : rest
+    return true
   }
   catch (e) {
     saveError.value = describeCaughtError(e, 'もう一度押してください')
+    return false
   }
   finally {
     savingKey.value = null
   }
 }
 
-function editNote(c: Candidate) {
+async function editNote(c: Candidate): Promise<boolean> {
   const note = window.prompt('メモ (500 文字まで)', c.review!.note)
-  if (note !== null) saveReview(c, c.review!.status, note)
+  return note !== null && saveReview(c, c.review!.status, note)
 }
-/** 経路を開いている操作 */
-const track = ref<{ operationNo: string, start: string, end: string } | null>(null)
+
+/** 印を付けるキー。押したら次の候補へ進む。 */
+const MARK_KEYS: Record<ReviewStatus, string> = { confirmed: 'A', false_positive: 'S', remember: 'D' }
+interface Action {
+  key: string
+  label: string
+  test: string
+  /** この操作が付ける印。メモと「未確認に戻す」には無い */
+  status?: ReviewStatus
+  usable: (r: WayReview | null) => boolean
+  run: (c: Candidate) => Promise<boolean>
+}
+/** 一覧の行のボタンと、経路のモーダルのボタン・キーで同じものを使う。 */
+const ACTIONS: Action[] = [
+  ...TABS.flatMap(({ key: status, label }): Action[] => status === 'open'
+    ? []
+    : [{ key: MARK_KEYS[status], label, test: status, status, usable: r => r?.status !== status, run: c => saveReview(c, status, c.review?.note ?? '') }]),
+  { key: 'F', label: 'メモ', test: 'note', usable: r => r !== null, run: editNote },
+  { key: 'G', label: '未確認に戻す', test: 'reopen', usable: r => r !== null, run: c => saveReview(c, null, '') },
+]
+
+/** 経路のモーダルで順に見る候補。開いた時の並びで固定する (印を付けた候補が一覧から消えても ↑ で戻れるように)。 */
+const queue = ref<string[]>([])
+const at = ref(-1)
+const opened = computed(() => candidates.value.find(c => keyOf(c) === queue.value[at.value]) ?? null)
+
+function openTrack(c: Candidate) {
+  queue.value = shown.value.map(keyOf)
+  at.value = queue.value.indexOf(keyOf(c))
+  saveError.value = null
+}
+function move(step: number) {
+  at.value = Math.min(Math.max(at.value + step, 0), queue.value.length - 1)
+  saveError.value = null
+}
+async function act(c: Candidate, action: Action) {
+  if (savingKey.value !== null || !action.usable(c.review)) return
+  const from = at.value
+  // 保存を待つ間に ↑↓ で動いていたら、そこから更に進めない
+  if (await action.run(c) && action.status && from >= 0 && at.value === from) move(1)
+}
+
+/** モーダルを開いている間だけ効く。`code` で見るのは、日本語入力がオンでも効かせるため。 */
+function onKeydown(e: KeyboardEvent) {
+  if (!opened.value || e.ctrlKey || e.metaKey || e.altKey) return
+  const step = e.code === 'ArrowUp' ? -1 : e.code === 'ArrowDown' ? 1 : 0
+  const action = ACTIONS.find(a => e.code === `Key${a.key}`)
+  if (!step && !action) return
+  // 地図にフォーカスがあると ↑↓ で地図が動くので、先に取って止める
+  e.preventDefault()
+  e.stopPropagation()
+  if (e.repeat) return
+  if (action) act(opened.value, action)
+  else move(step)
+}
+onMounted(() => window.addEventListener('keydown', onKeydown, true))
+onUnmounted(() => window.removeEventListener('keydown', onKeydown, true))
+
 const analyzed = computed(() => data.value?.operations.filter(o => o.ways).length ?? 0)
 const waiting = computed(() => data.value?.operations.filter(o => !o.ways && !o.error).length ?? 0)
 const failed = computed(() => data.value?.operations.filter(o => !o.ways && o.error) ?? [])
@@ -142,7 +201,7 @@ async function load() {
   loading.value = true
   loadError.value = null
   data.value = null
-  track.value = null
+  at.value = -1
   try {
     data.value = await $fetch<WaysResponse>('/restraint-api/net780-ways', {
       query: { month: month.value },
@@ -254,7 +313,7 @@ onMounted(() => {
                   type="button"
                   class="text-blue-600 dark:text-blue-400 hover:underline"
                   data-test="track"
-                  @click="track = { operationNo: op.operation_no, start: way.start, end: way.end }"
+                  @click="openTrack({ op, way, review })"
                 >
                   経路
                 </button>
@@ -273,34 +332,17 @@ onMounted(() => {
               <td class="py-1">
                 <div class="flex items-center gap-1">
                   <UButton
-                    v-if="review?.status !== 'confirmed'"
+                    v-for="a in ACTIONS.filter(a => a.usable(review))"
+                    :key="a.key"
                     size="xs"
-                    variant="outline"
+                    :variant="a.status ? 'outline' : 'ghost'"
+                    :color="a.status === 'confirmed' ? 'primary' : 'neutral'"
                     :disabled="savingKey !== null"
-                    data-test="confirm"
-                    @click="saveReview({ op, way, review }, 'confirmed', review?.note ?? '')"
+                    :data-test="a.test"
+                    @click="act({ op, way, review }, a)"
                   >
-                    確認済み
+                    {{ a.label }}
                   </UButton>
-                  <UButton
-                    v-if="review?.status !== 'false_positive'"
-                    size="xs"
-                    variant="outline"
-                    color="neutral"
-                    :disabled="savingKey !== null"
-                    data-test="false-positive"
-                    @click="saveReview({ op, way, review }, 'false_positive', review?.note ?? '')"
-                  >
-                    誤検知
-                  </UButton>
-                  <template v-if="review">
-                    <UButton size="xs" variant="ghost" color="neutral" :disabled="savingKey !== null" data-test="reopen" @click="saveReview({ op, way, review }, null, '')">
-                      未確認に戻す
-                    </UButton>
-                    <UButton size="xs" variant="ghost" color="neutral" :disabled="savingKey !== null" data-test="note" @click="editNote({ op, way, review })">
-                      メモ
-                    </UButton>
-                  </template>
                 </div>
                 <p v-if="review" class="text-xs text-gray-500 whitespace-normal" data-test="review">
                   {{ review.note }}
@@ -331,11 +373,43 @@ onMounted(() => {
     </template>
 
     <WayButtonTrack
-      v-if="track"
-      :operation-no="track.operationNo"
-      :start="track.start"
-      :end="track.end"
-      @close="track = null"
-    />
+      v-if="opened"
+      :operation-no="opened.op.operation_no"
+      :start="opened.way.start"
+      :end="opened.way.end"
+      @close="at = -1"
+    >
+      <template #header>
+        <div class="text-sm flex flex-wrap items-center gap-x-4 gap-y-1" data-test="opened">
+          <span class="text-gray-500">{{ at + 1 }} / {{ queue.length }}</span>
+          <span class="font-bold">{{ driverLabel(opened.op.driver_cds) }}</span>
+          <span>{{ opened.way.start }} 〜 {{ opened.way.end.slice(11) }}</span>
+          <span>「{{ opened.way.button }}」</span>
+          <span>最高 {{ Math.round(opened.way.max_kmh) }} km/h</span>
+          <span class="font-bold text-red-600 dark:text-red-400">65km/h 超 {{ duration(opened.way.off_route_over_secs) }}</span>
+        </div>
+      </template>
+      <div class="px-3 py-2 flex flex-wrap items-center gap-2">
+        <UButton size="sm" variant="outline" color="neutral" :disabled="at === 0" @click="move(-1)">
+          ↑ 前
+        </UButton>
+        <UButton size="sm" variant="outline" color="neutral" :disabled="at === queue.length - 1" @click="move(1)">
+          ↓ 次
+        </UButton>
+        <UButton
+          v-for="a in ACTIONS"
+          :key="a.key"
+          size="sm"
+          :variant="a.status && a.status === opened.review?.status ? 'solid' : a.status ? 'outline' : 'ghost'"
+          :color="a.status ? 'primary' : 'neutral'"
+          :disabled="savingKey !== null || !a.usable(opened.review)"
+          @click="act(opened, a)"
+        >
+          <kbd class="font-bold">{{ a.key }}</kbd> {{ a.label }}
+        </UButton>
+        <span class="text-sm" data-test="opened-review">{{ TABS.find(t => t.key === (opened!.review?.status ?? 'open'))!.label }} {{ opened.review?.note }}</span>
+        <span v-if="saveError" class="text-sm text-red-600 dark:text-red-400" data-test="opened-error">{{ saveError }}</span>
+      </div>
+    </WayButtonTrack>
   </div>
 </template>

@@ -19,7 +19,7 @@ const op = { operation_no: '2601050500000000000101', started_at: '2026-01-05 05:
 
 async function open(fetch: (url?: string, opts?: { body?: unknown }) => Promise<unknown>) {
   vi.stubGlobal('$fetch', vi.fn(fetch))
-  const w = mount(WayButtonsPage, { global: { stubs: { ...NUXT_UI_PAGE_STUBS, WayButtonTrack: { props: ['operationNo', 'start', 'end'], template: '<div data-test="panel" @click="$emit(\'close\')">{{ operationNo }} {{ start }} {{ end }}</div>' }, UInput: { props: ['modelValue', 'type'], emits: ['update:modelValue'], template: '<input :type="type" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)">' }, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } } })
+  const w = mount(WayButtonsPage, { global: { stubs: { ...NUXT_UI_PAGE_STUBS, WayButtonTrack: { props: ['operationNo', 'start', 'end'], template: '<div><div data-test="panel" @click="$emit(\'close\')">{{ operationNo }} {{ start }} {{ end }}</div><slot name="header" /><slot /></div>' }, UInput: { props: ['modelValue', 'type'], emits: ['update:modelValue'], template: '<input :type="type" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)">' }, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } } })
   await flushPromises()
   return w
 }
@@ -40,7 +40,7 @@ describe('/way-buttons', () => {
     const rows = w.findAll('tbody tr')
     expect(rows).toHaveLength(1)
     expect(rows[0]!.findAll('td').map(td => td.text().replace(/\s+/g, ' '))).toEqual([
-      '2026-01-05 09:01:40', '山田 太郎・12', '専用', '62 km/h', '80 km/h', '1分39秒', '経路 押した地点', '詳細', '確認済み 誤検知',
+      '2026-01-05 09:01:40', '山田 太郎・12', '専用', '62 km/h', '80 km/h', '1分39秒', '経路 押した地点', '詳細', '確認済み誤検知要記憶',
     ])
     expect(rows[0]!.findAll('a').map(a => a.attributes('href'))).toEqual([
       'https://www.google.com/maps?q=35,139', `/operations/${op.operation_no}`,
@@ -88,15 +88,15 @@ describe('/way-buttons', () => {
       return { month: '2026-01', highway_year: 2025, reviews: [], operations: [{ ...op, driver_cds: ['11'], ways: [way('candidate', 98.5)] }] }
     })
     const target = { operation_no: op.operation_no, button: '専用', start: '2026-01-05 09:01:40' }
-    const counts = () => ['open', 'confirmed', 'false_positive'].map(k => w.find(`[data-test="tab-${k}"]`).text().match(/\d+/)![0]).join()
+    const counts = () => ['open', 'confirmed', 'false_positive', 'remember'].map(k => w.find(`[data-test="tab-${k}"]`).text().match(/\d+/)![0]).join()
     const press = async (name: string) => {
       await w.find(`[data-test="${name}"]`).trigger('click')
       await flushPromises()
     }
-    expect(counts()).toBe('1,0,0')
+    expect(counts()).toBe('1,0,0,0')
 
-    await press('false-positive')
-    expect(counts()).toBe('0,0,1')
+    await press('false_positive')
+    expect(counts()).toBe('0,0,1,0')
     expect(w.findAll('tbody tr')).toHaveLength(0)
 
     await press('tab-false_positive')
@@ -105,22 +105,79 @@ describe('/way-buttons', () => {
     expect(w.find('[data-test="review"]').text()).toMatch(/^西名阪\s+\(a@example.com 2026\/1\/6 9:00:00\)$/)
 
     fail = true
-    await press('confirm')
+    await press('confirmed')
     expect(w.find('[data-test="save-error"]').text()).toBe('保存できません')
-    expect(counts()).toBe('0,0,1')
+    expect(counts()).toBe('0,0,1,0')
 
     fail = false
-    await press('confirm')
-    expect(counts()).toBe('0,1,0')
+    await press('confirmed')
+    expect(counts()).toBe('0,1,0,0')
     await press('tab-confirmed')
     await press('reopen')
-    expect(counts()).toBe('1,0,0')
+    expect(counts()).toBe('1,0,0,0')
     expect(sent).toEqual([
       { ...target, status: 'false_positive', note: '' },
       { ...target, status: 'false_positive', note: '西名阪' },
       { ...target, status: 'confirmed', note: '西名阪' },
       { ...target, status: null, note: '' },
     ])
+  })
+
+  it('モーダルでは ↑↓ で前後の候補へ、A/S/D で印を付けて次へ進み、↑ で戻って F/G で直せる', async () => {
+    const sent: unknown[] = []
+    let fail = false
+    const w = await open(async (url?: string, opts?: { body?: any }) => {
+      if (!url!.endsWith('/review')) return { month: '2026-01', highway_year: 2025, reviews: [], operations: ['1', '2', '3'].map(operation_no => ({ ...op, operation_no, driver_cds: ['11'], ways: [way('candidate', 9)] })) }
+      if (fail) throw new Error('保存できません')
+      const { operation_no, status, note } = opts!.body
+      sent.push([operation_no, status, note])
+      return { review: status && { ...opts!.body, reviewed_by: null, reviewed_at: '2026-01-06T00:00:00Z' } }
+    })
+    const key = async (code: string, init = {}) => {
+      const e = new KeyboardEvent('keydown', { code, cancelable: true, ...init })
+      window.dispatchEvent(e)
+      await flushPromises()
+      return e.defaultPrevented
+    }
+    const now = () => ['opened', 'opened-review'].map(k => w.find(`[data-test="${k}"]`).text().replace(/\s+/g, ' ')).join(' ')
+    // 閉じている間は何もしない
+    expect(await key('KeyA')).toBe(false)
+    expect(sent).toEqual([])
+
+    await w.findAll('[data-test="track"]')[0]!.trigger('click')
+    expect(now()).toBe('1 / 3山田 太郎2026-01-05 09:01:40 〜 09:03:40「専用」最高 80 km/h65km/h 超 9秒 未確認')
+    await key('ArrowUp')
+    expect(now()).toContain('1 / 3')
+    await key('ArrowDown')
+    expect(w.find('[data-test="panel"]').text()).toMatch(/^2 /)
+    // 押しっぱなし・Ctrl+A・未確認へのメモ (印がまだ無い) では動かない
+    await key('ArrowDown', { repeat: true })
+    expect(await key('KeyA', { ctrlKey: true })).toBe(false)
+    await key('KeyF')
+    expect(now()).toContain('2 / 3')
+    expect(sent).toEqual([])
+
+    fail = true
+    await key('KeyS')
+    expect(w.find('[data-test="opened-error"]').text()).toBe('保存できません')
+    expect(now()).toContain('2 / 3')
+
+    fail = false
+    await key('KeyS')
+    expect(now()).toContain('3 / 3')
+    // 一覧から消えた候補にも戻れる
+    await key('ArrowUp')
+    expect(now()).toMatch(/^2 \/ 3.*誤検知$/)
+    vi.stubGlobal('prompt', () => '西名阪')
+    await key('KeyF')
+    expect(now()).toMatch(/^2 \/ 3.*誤検知 西名阪$/)
+    await key('KeyG')
+    expect(now()).toMatch(/^2 \/ 3.*未確認$/)
+    await key('KeyA')
+    await key('KeyD')
+    expect(now()).toMatch(/^3 \/ 3.*要記憶$/)
+    expect(sent).toEqual([['2', 'false_positive', ''], ['2', 'false_positive', '西名阪'], ['2', null, ''], ['2', 'confirmed', ''], ['3', 'remember', '']])
+    w.unmount()
   })
 
   it('読めなければ理由を出し、0 件とは出さない', async () => {

@@ -2,12 +2,15 @@
 
 export const REVIEW_NOTE_MAX = 500;
 
+/** 確認済み / 誤検知 / 要記憶 (自動で仕分けるために覚えておきたい例) */
+const STATUSES = ["confirmed", "false_positive", "remember"] as const;
+
 export interface Net780Review {
   operationNo: string;
   button: string;
   start: string;
   /** null = 印を外す (未確認に戻す) */
-  status: "confirmed" | "false_positive" | null;
+  status: (typeof STATUSES)[number] | null;
   note: string;
 }
 
@@ -19,9 +22,8 @@ export function parseNet780Review(body: unknown): Net780Review | { error: string
   if (typeof start !== "string" || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(start)) {
     return { error: "start は YYYY-MM-DD HH:MM:SS です" };
   }
-  if (status !== "confirmed" && status !== "false_positive" && status !== null) {
-    return { error: "status は confirmed・false_positive・null のどれかです" };
-  }
+  const known = STATUSES.find((s) => s === status);
+  if (!known && status !== null) return { error: `status は ${STATUSES.join("・")}・null のどれかです` };
   if (typeof note !== "string" || note.length > REVIEW_NOTE_MAX) return { error: `メモは ${REVIEW_NOTE_MAX} 文字までです` };
-  return { operationNo, button, start, status, note: note.trim() };
+  return { operationNo, button, start, status: known ?? null, note: note.trim() };
 }
