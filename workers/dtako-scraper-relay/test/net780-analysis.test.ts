@@ -53,18 +53,6 @@ describe("isOnHighway", () => {
     expect(isOnHighway(REAL, 32.8389, 130.0102)).toBe(true);
     expect(isOnHighway(REAL, 34, 139)).toBe(false);
   });
-  it.each([
-    ["八木山バイパス", 33.60673, 130.58308, true],
-    ["鳥栖筑紫野道路 柚比IC", 33.4055458, 130.5133595, true],
-    ["鳥栖筑紫野道路 国泰寺IC", 33.3924614, 130.5027073, true],
-    ["国泰寺IC より南の県道", 33.37, 130.5005, false],
-    ["八王子バイパス 相原IC", 35.6115131, 139.3404541, true],
-    ["八王子バイパスの信号のある区間", 35.6662, 139.3664, false],
-    ["新新バイパス 東港IC", 37.9578384, 139.2302028, true],
-    ["新新バイパス 聖籠IC", 37.963129, 139.276369, true],
-  ])("人が決めて足した道 (scripts/highways/extra-roads.json): %s", (_name, lat, lon, want) => {
-    expect(isOnHighway(REAL, lat, lon)).toBe(want);
-  });
 });
 
 describe("生データの読み取り", () => {

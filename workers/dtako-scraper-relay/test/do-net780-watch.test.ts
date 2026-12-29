@@ -360,34 +360,64 @@ describe("PUT /restraint-api/net780-ways/review", () => {
     expect(await reviews(get)).toEqual([]);
   });
 
-  it("「要記憶」と同じ道を走った別の運行は自動で確認済み、道路データに足した道は自動で誤検知。足す前の誤検知は線つきで取り出せる", async () => {
-    const { relay, call, review, get, db } = setup({ [op(3)]: zip(3), [op(2)]: zip(2), [op(1)]: zip(1) });
+  it("制限速度を引いて、アウト・数えない・分からないに分ける。印を付けた道は別の運行にも効く", async () => {
+    const { relay, call, review, get, db, bucket } = setup({ [op(3)]: zip(3), [op(2)]: zip(2), [op(1)]: zip(1) });
     await call();
     const START = "2026-01-18 06:00:00";
-    const line = (lat: number, lon: number) => [[0, lat, lon, 60], [60, lat, lon + 0.01, 70], [120, lat, lon + 0.02, 70]];
+    const line = (lat: number) => [[0, lat, 131.1, 60], [60, lat, 131.11, 70], [120, lat, 131.12, 70]];
     const put = (n: number, points: unknown) =>
       db.exec(`UPDATE net780_analyses SET ways = '${JSON.stringify([{ button: "専用", start: START, verdict: "candidate" }])}',
         tracks = '${JSON.stringify([{ button: "専用", start: START, points }])}' WHERE operation_no = '${op(n)}'`);
-    const auto = async () =>
-      Object.fromEntries(((await (await get("2026-01")).json()) as any).operations.map((o: any) => [o.operation_no.slice(-1), [o.ways[0].on_road, o.ways[0].auto]]));
-    put(3, line(34, 131));
-    put(2, line(34.0005, 131)); // 同じ道 (約 55m)
-    put(1, [[0, 33.60673, 130.58308, 70]]); // 八木山バイパス
-    expect(await auto()).toEqual({ 1: [true, "false_positive"], 2: [false, null], 3: [false, null] });
+    const judges = async () =>
+      Object.fromEntries(((await (await get("2026-01")).json()) as any).operations.map((o: any) => [o.operation_no.slice(-1), [o.ways[0].judge, o.ways[0].unknown_roads]]));
+    const road = (kmh: number, name: string, lat: number) => [kmh, 1, name, [13105000, Math.round(lat * 1e5), 10000, 0]];
+    const roads = (version: string, limit: number) => {
+      const file = (v: unknown) => ({ json: async () => v });
+      bucket.set("road-limits/index.json", file({ version }));
+      bucket.set("road-limits/262_68.json", file({ roads: [road(limit, "国道A", 34.1), road(0, "国道B", 34.2)] }));
+    };
+    relay.env.DTAKO_R2.get = async (k: string) => bucket.get(k) ?? null;
+    put(3, line(34.1));
+    put(2, line(34.2));
+    put(1, line(34.2003)); // 2 と同じ道 (約 33m)
+    expect(await judges()).toEqual({ 1: [undefined, undefined], 2: [undefined, undefined], 3: [undefined, undefined] }); // まだ引いていない
 
-    await review({ operation_no: op(3), button: "専用", start: START, status: "remember" });
-    expect(await auto()).toEqual({ 1: [true, "false_positive"], 2: [false, "confirmed"], 3: [false, null] }); // 自分の印では決めない
+    roads("1", 60);
+    await call();
+    expect(await judges()).toEqual({ 1: ["unknown", []], 2: ["unknown", ["国道B"]], 3: ["out", []] });
 
+    const mark = (n: number, status: string) => review({ operation_no: op(n), button: "専用", start: START, status, note: "" });
+    await mark(2, "remember");
+    expect(await judges()).toMatchObject({ 1: ["out", []], 2: ["unknown", ["国道B"]] }); // 自分の印では決めない
     expect(((await (await get("2026-02")).json()) as any).remembered).toEqual([
-      { operation_no: op(3), button: "専用", start: START, note: "", driver_cds: ["11"], points: line(34, 131) },
+      { operation_no: op(2), button: "専用", start: START, note: "", driver_cds: ["11"], points: line(34.2) },
     ]); // 別の月でも出る
 
-    for (const n of [1, 2]) await review({ operation_no: op(n), button: "専用", start: START, status: "false_positive", note: "有料" });
+    await mark(2, "false_positive");
+    await mark(3, "false_positive");
+    expect(await judges()).toMatchObject({ 1: ["ok", []], 3: ["out", []] }); // 書いてある制限のほうが強い
     const res: Response = await relay.fetch(new Request("https://relay.internal/cron/net780-ways/to-add", { method: "POST", body: JSON.stringify({ comp_id: COMP }) }));
     expect(await res.json()).toEqual({
       added: 1,
-      pending: [{ operation_no: op(2), button: "専用", start: START, note: "有料", driver_cds: ["11"], points: line(34.0005, 131) }],
+      pending: [{ operation_no: op(2), button: "専用", start: START, note: "", driver_cds: ["11"], points: line(34.2), unknown_roads: ["国道B"] }],
     });
+
+    roads("2", 70); // 道路データが新しくなったら引き直す
+    await call();
+    expect(await judges()).toMatchObject({ 3: ["ok", []] });
+  });
+
+  it("道路データを読めなくても、取得と解析は続ける", async () => {
+    const { relay, call, rows } = setup({ [op(3)]: zip(3) });
+    relay.env.DTAKO_R2.get = async (k: string) => {
+      if (k.startsWith("road-limits/")) throw new Error("R2 が落ちている");
+      return null;
+    };
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await call();
+    expect(rows()[0]).toMatchObject({ operation_no: op(3), tracks: "[]", limits: null, error: null });
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("R2 が落ちている"));
+    error.mockRestore();
   });
 
   it("その運行に無い操作 (時刻・ボタンの写し間違い) には付けない", async () => {

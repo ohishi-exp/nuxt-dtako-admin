@@ -1703,17 +1703,20 @@ autofill の手がかりとして要る。
   画面の「今すぐ調べる」(`POST /restraint-api/net780-ways/run`) も同じ処理で、日を選べばその日に帰庫した運行だけ。重ねては走らない (409)
 - **判定は `net780-analysis.ts`**。道路は国土数値情報 N06 + OSM (`highways.json`、年 1 回 `scripts/highways/build.mjs` で更新)。
   **N06 だけだと有明海沿岸道路・島原道路などの専用道が抜け、正しい操作が候補に出る**。普通のバイパスは載せない (一般道扱いで正しい)。
-  例外は人が「押してよい」と決めた道で、`scripts/highways/extra-roads.json` に 1 件足して `extra.mjs` を流す (IC だけで出入りする区間に限る)
   候補は「一度も専用道に乗らなかった」操作だけ (`partial` = 手前で押した・切り忘れは出さない)
 - 人が付ける印 (確認済み・誤検知・要記憶・無視・メモ。要記憶 = 65km/h 超がありえない一般道。北海道は印が無くても画面が「無視」に入れる。**将来の自動の仕分けの正解データ**) は D1 `net780_way_reviews` (`PUT /restraint-api/net780-ways/review`)。判定とは別の表なので、判定し直しても残る
 - 画面の「経路」は `WayButtonTrack.vue` が R2 の zip から `EventSpeedMapPanel` をモーダルで出す (`limit` = 65km/h を超えたかの 2 色)。↑↓ で前後の候補、A/S/D/F で印、G でメモ、H で未確認に戻す (zip は 7 日で消えるので、その後は出ない)
 - 結果は D1 `net780_analyses`。`ways` = 判定、`tracks` = 候補の線だけ (約 1 分に 1 点。zip が消えても残る。NULL の行は次の回で入れ直す)、`origin` = 車載器の元の時刻 。モーダルを開くと `GET …/net780-ways/edits` が社内のデジタコの今のイベントをその運行の日だけ読み、差 (ボタンの時刻・種類、動いているのに休憩・休息) を出す (`net780-edits.ts`)
-- **印の無い候補の自動の区分** (`net780-remember.ts` の `markWays`、一覧を読むたびに計算・保存しない): 判定の後で道路データに足した道 → 誤検知、
-  別の運行の「要記憶」と同じ道 (100m 以内・65km/h 超の点の半分以上) → 確認済み、北海道 → 無視 (画面と MCP)。人の印が先
+- **アウトの判定** (`net780-remember.ts` の `judgeTrack`、一覧を読むたびに計算・保存しない)。65km/h を超えた点ごとに、制限 70 以上 → 数えない / 60 以下 → アウト /
+  書いていない → 人が決めた道 (`free-roads.json`・「誤検知」の線 → 数えない、「要記憶」の線 → アウト) / それも無ければ「分からない」= 未確認で人が見る。
+  人の印が先、次に北海道 (無視)。**確認済み = 検知は正しい = アウト** (「問題なし」ではない)。アウトの回数 = 確認済み + 要記憶
+- **制限速度のデータ**: `scripts/road-limits/build.py` を `.github/workflows/road-limits.yml` が週 1 回流し、R2 `road-limits/{x}_{y}.json` (0.5 度四方) に置く。
+  道の形は OpenStreetMap、制限は JARTIC「交通規制情報」(警察。毎月更新)、無ければ OSM の maxspeed。relay は `index.json` の版が変わると、watch の回で過去の候補も引き直す
+  (D1 `net780_analyses.limits`、`fillNet780Limits`)。警察のデータにも OSM にも無い道が全国の 47% (山道が多い)。無い = 制限が無い、ではない
+- **押してよい道を丸ごと足す**: 「誤検知」を付けるだけで同じ所は次から数えない。まだ走っていない残りの区間も足すときは、MCP `get_way_button_roads_to_add` で線を出し、
+  `scripts/highways/extra-roads.json` に 1 件足して `extra.mjs` を流す (`free-roads.json` を作り直す)。制限速度の分かる道は足しても効かない
 - 「要記憶」の道は地図に出る: 経路のモーダルの下敷き (紫) と、一覧の「記憶済みの道を地図で見る」(`WayButtonRoadsMap.vue`、全部の月 + 同じ道で自動検知した場所)。
   線は一覧の応答の `remembered`。Google Map の読み込みは `useGoogleMap`
-- **誤検知 → 道路データに足す流れ**: 人は誤検知を付けるだけ。MCP `get_way_button_roads_to_add` が、まだ足していない道だけを線つきで全部の月から出す
-  (「足したか」は今の `highways.json` に線が乗るかで分けるので、記録は要らない)。どの道かを AI が確かめて足し、配信すると取り込み済みに移る
 - MCP (kyuyo-mcp) は `get_way_buttons` (一覧)・`get_way_button_edits` (編集の差)・`set_way_button_mark` (印、`mcp.write`)。
   relay の `POST /kintai-relay/net780-ways{,/edits,/review,/to-add}` → DO `/cron/net780-ways*` で、画面と同じ処理を呼ぶ
 - `.spd` の読み方は relay (`net780-spd.ts`) と画面の wasm (`ohishi-exp/net780-wasm` の `core/src/spd.rs`、`vendor/` に手で写す) の 2 か所。片方を変えたらもう片方も

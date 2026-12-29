@@ -33,6 +33,7 @@ export default defineConfig({
         'src/net780-review.ts',
         'src/net780-edits.ts',
         'src/net780-remember.ts',
+        'src/net780-limits.ts',
         'src/depot-distance.ts',
         'src/return-eta.ts',
         'src/jp-holiday.ts',

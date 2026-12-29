@@ -36,7 +36,7 @@ describe('/way-buttons', () => {
         { ...op, operation_no: '3', driver_cds: ['13'], ways: null },
       ],
     }))
-    expect(w.find('[data-test="summary"]').text()).toMatch(/調べた運行 1 件 ・ 確認候補 1 回\s*・ これから調べる運行 1 件\s*・ 生データを取れていない運行 1 件/)
+    expect(w.find('[data-test="summary"]').text()).toMatch(/調べた運行 1 件 ・ 確認候補 1 回\s*・ アウト 0 回\s*・ これから調べる運行 1 件\s*・ 生データを取れていない運行 1 件/)
     const rows = w.findAll('tbody tr')
     expect(rows).toHaveLength(1)
     expect(rows[0]!.findAll('td').map(td => td.text().replace(/\s+/g, ' '))).toEqual([
@@ -78,14 +78,17 @@ describe('/way-buttons', () => {
   it('確認済み・誤検知を付けると区分が移り、後から直せて、未確認にも戻せる', async () => {
     const sent: unknown[] = []
     let fail = false
+    let saved: unknown[] = []
     const w = await open(async (url?: string, opts?: { body?: any }) => {
       if (url!.endsWith('/review')) {
         if (fail) throw new Error('保存できません')
         sent.push(opts!.body)
         const { status, note, ...target } = opts!.body
-        return { review: status && { ...target, status, note, reviewed_by: 'a@example.com', reviewed_at: '2026-01-06T00:00:00Z' } }
+        const review = status && { ...target, status, note, reviewed_by: 'a@example.com', reviewed_at: '2026-01-06T00:00:00Z' }
+        saved = review ? [review] : []
+        return { review }
       }
-      return { month: '2026-01', highway_year: 2025, reviews: [], operations: [{ ...op, driver_cds: ['11'], ways: [way('candidate', 98.5)] }] }
+      return { month: '2026-01', highway_year: 2025, reviews: saved, operations: [{ ...op, driver_cds: ['11'], ways: [way('candidate', 98.5)] }] }
     })
     const target = { operation_no: op.operation_no, button: '専用', start: '2026-01-05 09:01:40' }
     const counts = () => ['open', 'confirmed', 'false_positive', 'remember', 'ignore'].map(k => w.find(`[data-test="tab-${k}"]`).text().match(/\d+/)![0]).join()
@@ -102,7 +105,7 @@ describe('/way-buttons', () => {
     await press('tab-false_positive')
     vi.stubGlobal('prompt', () => '西名阪')
     await press('note')
-    expect(w.find('[data-test="review"]').text()).toMatch(/^西名阪\s+\(a@example.com 2026\/1\/6 9:00:00\)\s+道路データに足す前$/)
+    expect(w.find('[data-test="review"]').text()).toMatch(/^西名阪\s+\(a@example.com 2026\/1\/6 9:00:00\)$/)
 
     fail = true
     await press('confirmed')
@@ -205,7 +208,7 @@ describe('/way-buttons', () => {
       month: '2026-01', highway_year: 2025, reviews: [], remembered: [road('1', 34), road('9', 35)],
       operations: [
         { ...op, operation_no: '1', driver_cds: ['11'], ways: [way('candidate', 9)] },
-        { ...op, operation_no: '2', driver_cds: ['11'], ways: [{ ...way('candidate', 9), auto: 'confirmed' }] },
+        { ...op, operation_no: '2', driver_cds: ['11'], ways: [{ ...way('candidate', 9), judge: 'out' }] },
       ],
     }))
     await w.find('[data-test="roads"]').trigger('click')
@@ -221,21 +224,24 @@ describe('/way-buttons', () => {
   })
 
   it('自動の区分は理由つきで入り、人の印が先。「要記憶」を付けると、閉じた後に読み直してほかの候補へ効かせる', async () => {
+    const saved = new Map<string, unknown>()
     let remembered = false
     const load = () => ({
-      month: '2026-01', highway_year: 2025, reviews: remembered ? [mark('1', 'remember')] : [],
+      month: '2026-01', highway_year: 2025, reviews: [...saved.values()],
       operations: [
-        { ...op, operation_no: '1', driver_cds: ['11'], ways: [{ ...way('candidate', 9), on_road: false, auto: null }] },
-        { ...op, operation_no: '2', driver_cds: ['11'], ways: [{ ...way('candidate', 9), on_road: false, auto: remembered ? 'confirmed' : null }] },
-        { ...op, operation_no: '3', driver_cds: ['11'], ways: [{ ...way('candidate', 9), on_road: true, auto: 'false_positive' }] },
+        { ...op, operation_no: '1', driver_cds: ['11'], ways: [{ ...way('candidate', 9), judge: 'unknown', unknown_roads: ['国道7号'] }] },
+        { ...op, operation_no: '2', driver_cds: ['11'], ways: [{ ...way('candidate', 9), judge: remembered ? 'out' : 'unknown' }] },
+        { ...op, operation_no: '3', driver_cds: ['11'], ways: [{ ...way('candidate', 9), judge: 'ok' }] },
       ],
     })
     const mark = (operation_no: string, status: string) => ({ operation_no, button: '専用', start: '2026-01-05 09:01:40', status, note: '', reviewed_by: null, reviewed_at: '2026-01-06T00:00:00Z' })
     let loads = 0
     const w = await open(async (url?: string, opts?: { body?: any }) => {
       if (url!.endsWith('/review')) {
-        remembered = opts!.body.status === 'remember'
-        return { review: mark(opts!.body.operation_no, opts!.body.status) }
+        const { operation_no: no, status } = opts!.body
+        remembered ||= status === 'remember'
+        saved.set(no, mark(no, status))
+        return { review: saved.get(no) }
       }
       loads++
       return load()
@@ -244,10 +250,12 @@ describe('/way-buttons', () => {
     const click = async (sel: string) => { await w.find(sel).trigger('click'); await flushPromises() }
     expect(['open', 'confirmed', 'false_positive'].map(count)).toEqual(['2', '0', '1'])
     await click('[data-test="tab-false_positive"]')
-    expect(w.find('[data-test="auto"]').text()).toBe('道路データに足した道のため自動')
-    expect(w.find('[data-test="to-add"]').text()).toBe('道路データに足す前 0 回 ・ 取り込み済み 1 回')
+    expect(w.find('[data-test="auto"]').text()).toBe('押してよい道だけで超えたため自動')
+    expect(w.find('[data-test="outs"]').text()).toBe('アウト 0 回')
+    expect(w.find('[data-test="outs-by-driver"]').exists()).toBe(false)
 
     await click('[data-test="tab-open"]')
+    expect(w.find('[data-test="auto"]').text()).toBe('制限速度の分からない道: 国道7号')
     await click('[data-test="track"]')
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyD' }))
     await flushPromises()
@@ -256,11 +264,13 @@ describe('/way-buttons', () => {
     expect(loads).toBe(2)
     expect(['open', 'confirmed', 'remember'].map(count)).toEqual(['0', '1', '1'])
     await click('[data-test="tab-confirmed"]')
-    expect(w.find('[data-test="auto"]').text()).toBe('「要記憶」と同じ道のため自動')
+    expect(w.find('[data-test="auto"]').text()).toBe('制限 65km/h 以下の道か「要記憶」の道で超えたため自動')
+    expect(w.find('[data-test="outs"]').text()).toBe('アウト 2 回')
+    expect(w.find('[data-test="outs-by-driver"] li').text()).toBe('山田 太郎 2 回')
 
     await click('[data-test="false_positive"]')
     expect(count('false_positive')).toBe('2')
-    expect(loads).toBe(2) // 「要記憶」が関わらなければ読み直さない
+    expect(loads).toBe(3) // 「誤検知」もほかの候補に効くので読み直す
   })
 
   it('モーダルに 1 秒とどまった運行だけ、後からの編集を比べて出す。比べ終えた運行は読み直さず、失敗は開き直すと読み直す', async () => {

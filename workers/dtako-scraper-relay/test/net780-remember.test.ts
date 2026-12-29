@@ -1,37 +1,61 @@
 import { describe, expect, it } from "vitest";
-import { buildHighwayIndex, type TrackPoint } from "../src/net780-analysis";
-import { markWays, onRememberedRoad, touchesHighway } from "../src/net780-remember";
+import freeRoads from "../src/free-roads.json";
+import { buildHighwayIndex, isOnHighway, type TrackPoint } from "../src/net780-analysis";
+import type { PointLimit } from "../src/net780-limits";
+import { type JudgedRoads, judgeTrack, markWays, onRoads } from "../src/net780-remember";
 
 /** 緯度 34 の東西の線。経度 0.01 度 = 約 920m、緯度 0.001 度 = 約 111m */
 const road: TrackPoint[] = [[0, 34, 131, 60], [60, 34, 131.01, 70], [120, 34, 131.02, 70]];
+const NONE: JudgedRoads = { free: buildHighwayIndex({ year: 2026, lines: [] }), falsePositive: [], remember: [] };
+const other = [{ operationNo: "2", points: road }];
+const judge = (limits: PointLimit[], roads: Partial<JudgedRoads> = {}, points = road) => judgeTrack(points, limits, { ...NONE, ...roads }, "1").judge;
+const all = (l: PointLimit) => road.map(() => l);
 
-describe("onRememberedRoad", () => {
-  it("覚えた線から 100m 以内なら同じ道。点と点の間でもよい", () => {
-    expect(onRememberedRoad([[0, 34.0008, 131.005, 70]], [road])).toBe(true); // 約 89m
-    expect(onRememberedRoad([[0, 34.001, 131.005, 70]], [road])).toBe(false); // 約 111m
-    expect(onRememberedRoad([[0, 34, 131.03, 70]], [road])).toBe(false); // 端より先
-  });
-  it("65km/h を超えた点の半分以上で決める。超えていない点は数えない", () => {
-    const on: TrackPoint = [0, 34, 131.005, 70];
-    const off: TrackPoint = [60, 35, 131, 70];
-    expect(onRememberedRoad([on, off], [road])).toBe(true);
-    expect(onRememberedRoad([on, off, off], [road])).toBe(false);
-    expect(onRememberedRoad([on, [60, 35, 131, 65]], [road])).toBe(true);
-    expect(onRememberedRoad([[0, 34, 131.005, 65]], [road])).toBe(false);
-  });
-  it("複数の道にまたがってもよく、道が無ければ当たらない", () => {
-    const other: TrackPoint[] = [[0, 36, 138, 70]];
-    expect(onRememberedRoad([[0, 34, 131, 70], [60, 36, 138, 70]], [road, other])).toBe(true);
-    expect(onRememberedRoad(road, [])).toBe(false);
+describe("onRoads", () => {
+  it("線から 100m 以内なら同じ道。点と点の間でもよく、端より先は違う", () => {
+    expect(onRoads([0, 34.0008, 131.005, 70], [road])).toBe(true); // 約 89m
+    expect(onRoads([0, 34.001, 131.005, 70], [road])).toBe(false); // 約 111m
+    expect(onRoads([0, 34, 131.03, 70], [road])).toBe(false);
+    expect(onRoads([0, 34, 131, 70], [])).toBe(false);
   });
   it("GPS が長く途切れた 2 点の間は道とみなさない (点の周りだけ)", () => {
     const gap: TrackPoint[] = [[0, 34, 131, 70], [151, 34, 131.02, 70]];
-    expect(onRememberedRoad([[0, 34, 131.01, 70]], [gap])).toBe(false);
-    expect(onRememberedRoad([[0, 34, 131.02, 70]], [gap])).toBe(true);
+    expect(onRoads([0, 34, 131.01, 70], [gap])).toBe(false);
+    expect(onRoads([0, 34, 131.02, 70], [gap])).toBe(true);
   });
 });
 
-describe("markWays", () => {
+describe("judgeTrack", () => {
+  it("制限 70 以上なら数えない、60 以下ならアウト、書いていなければ分からない", () => {
+    expect(judge(all([70, "A"]))).toBe("ok");
+    expect(judge(all([60, "A"]))).toBe("out");
+    expect(judge(all([0, "A"]))).toBe("unknown");
+    expect(judge(all(null))).toBe("unknown");
+    expect(judge([])).toBe("unknown");
+  });
+  it("書いていない道は、人の印と足した道で決まる。押してよい道が先", () => {
+    expect(judge(all(null), { remember: other })).toBe("out");
+    expect(judge(all(null), { remember: other, falsePositive: other })).toBe("ok");
+    expect(judge(all(null), { free: buildHighwayIndex({ year: 2026, lines: [[13100000, 3400000, 2000, 0]] }), remember: other })).toBe("ok");
+  });
+  it("書いてある制限は人の印より強く、自分の運行の印は使わない", () => {
+    expect(judge(all([60, "A"]), { falsePositive: other })).toBe("out");
+    expect(judge(all([80, "A"]), { remember: other })).toBe("ok");
+    expect(judge(all(null), { falsePositive: [{ operationNo: "1", points: road }] })).toBe("unknown");
+  });
+  it("65km/h 以下の点は見ない。押してよい道を降りた直後の点も数えない", () => {
+    expect(judge([[60, "A"], [70, "B"], [70, "B"]])).toBe("ok");
+    expect(judge([[70, "B"], [60, "A"], [70, "B"]])).toBe("ok");
+    expect(judge([[70, "B"], [60, "A"], [60, "A"]])).toBe("out");
+  });
+  it("1 点でもアウトならアウト。分からない道は名前を重ねずに返す", () => {
+    expect(judge([null, [0, "A"], [60, "B"]])).toBe("out");
+    expect(judgeTrack(road, [null, [0, "A"], [0, "A"]], NONE, "1")).toEqual({ judge: "unknown", unknownRoads: ["A"] });
+    expect(judgeTrack(road, all(null), NONE, "1").unknownRoads).toEqual([]);
+  });
+});
+
+it("markWays は候補だけに足し、線か制限速度がまだ無ければ足さない", () => {
   const start = "2026-01-05 09:00:00";
   const ways = [
     { button: "専用", start, verdict: "candidate" as const },
@@ -39,20 +63,15 @@ describe("markWays", () => {
     { button: "専用", start, verdict: "ok" as const },
   ];
   const tracks = [{ button: "専用", start, points: road }];
-  const mark = (on: boolean, roads = [{ points: road }]) => markWays(ways, tracks, () => on, roads);
-
-  it("足した道 → 誤検知、覚えた道 → 確認済み、どちらでもない → null。足した道が先", () => {
-    expect(mark(true)[0]).toEqual({ ...ways[0], on_road: true, auto: "false_positive" });
-    expect(mark(false)[0]).toEqual({ ...ways[0], on_road: false, auto: "confirmed" });
-    expect(mark(false, [])[0]).toEqual({ ...ways[0], on_road: false, auto: null });
-  });
-  it("候補でない操作と、線の無い候補はそのまま", () => {
-    expect(mark(true).slice(1)).toEqual(ways.slice(1));
-  });
+  expect(markWays(ways, tracks, [all([0, "A"])], NONE, "1")).toEqual([{ ...ways[0], judge: "unknown", unknown_roads: ["A"] }, ways[1], ways[2]]);
+  expect(markWays(ways, tracks, null, NONE, "1")).toEqual(ways);
 });
 
-it("touchesHighway は 1 点でも乗っていれば true", () => {
-  const index = buildHighwayIndex({ year: 2025, lines: [[13100000, 3400000, 1000, 0]] });
-  expect(touchesHighway([[0, 35, 131, 70], [60, 34, 131.005, 70]], index)).toBe(true);
-  expect(touchesHighway([[0, 35, 131, 70]], index)).toBe(false);
+it.each([
+  ["八木山バイパス", 33.60673, 130.58308, true],
+  ["八木山バイパス 穂波東IC", 33.62258, 130.66863, true],
+  ["鳥栖筑紫野道路 柚比IC", 33.4055458, 130.5133595, true],
+  ["国泰寺IC より南の県道", 33.37, 130.5005, false],
+])("人が決めて足した道 (scripts/highways/extra-roads.json): %s", (_name, lat, lon, want) => {
+  expect(isOnHighway(buildHighwayIndex(freeRoads), lat, lon)).toBe(want);
 });
