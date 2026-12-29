@@ -201,6 +201,15 @@ describe('/way-buttons', () => {
     w.unmount()
   })
 
+  it('乗務員CD が 0 の運行は「無視」に入り、アウトに数えない。2 人のうち 1 人でも分かれば数える', async () => {
+    const by = (operation_no: string, driver_cds: string[]) => ({ ...op, operation_no, driver_cds, ways: [{ ...way('candidate', 9), judge: 'out' }] })
+    const w = await open(async () => ({ month: '2026-01', highway_year: 2025, reviews: [], operations: [by('1', ['0']), by('2', ['0', '11']), by('3', ['11'])] }))
+    expect(w.find('[data-test="outs"]').text()).toBe('アウト 2 回')
+    await w.find('[data-test="tab-ignore"]').trigger('click')
+    expect(w.findAll('[data-test="auto"]').map(p => p.text())).toEqual(['乗務員CD が 0 のため自動'])
+    w.unmount()
+  })
+
   it('道路データでもアウトの「要記憶」は「記憶済み」に移る。「誤検知」は確かめる道のリンクか、食い違いを出す', async () => {
     const ops = [['1', 'remember', 'unknown', []], ['2', 'remember', 'out', ['国道A']], ['3', 'remember', 'ok', []], ['4', 'false_positive', 'out', ['国道A', '国道B']], ['5', 'false_positive', 'out', []], ['6', 'false_positive', 'ok', []]] as const
     const w = await open(async () => ({

@@ -32,3 +32,8 @@ export function parseNet780Review(body: unknown): Net780Review | { error: string
 export function inHokkaido({ lat, lon }: { lat: number | null; lon: number | null }): boolean {
   return lat !== null && lon !== null && (lat > 41.56 || (lat > 41.35 && lon < 140.8));
 }
+
+/** 乗務員CD が全員「0」= 誰の運行か分からない。印が無くても「無視」に入れる (2026-12-30 に決めた)。画面の `noDriver` と同じ。 */
+export function noDriver(driverCds: string[]): boolean {
+  return driverCds.every((cd) => cd === "0");
+}
