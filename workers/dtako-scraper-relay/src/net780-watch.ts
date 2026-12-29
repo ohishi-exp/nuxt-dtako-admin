@@ -11,8 +11,9 @@
 export const NET780_WATCH_DAYS = 7;
 /** 1 運行を試す回数の上限。theearth に生データが無い運行を試し続けない。 */
 export const NET780_WATCH_MAX_ATTEMPTS = 5;
-/** 1 回で新しい運行に着手する時間の上限。残りは次の回。 */
-export const NET780_WATCH_BUDGET_MS = 10 * 60 * 1000;
+/** `alarm()` 1 回で新しい運行に着手する時間の上限 (alarm の上限は 15 分)。残りは積み直して次の alarm で続ける。
+ * 間に日次の取り込みなど、ほかの待ちを通す。 */
+export const NET780_WATCH_BUDGET_MS = 5 * 60 * 1000;
 /** 解析のために取った zip を R2 に置いておく日数。過ぎたら消す (必要なら theearth から取り直せる)。 */
 export const NET780_WATCH_ZIP_DAYS = 7;
 
