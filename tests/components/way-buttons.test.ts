@@ -19,7 +19,7 @@ const op = { operation_no: '2601050500000000000101', started_at: '2026-01-05 05:
 
 async function open(fetch: (url?: string, opts?: { body?: unknown }) => Promise<unknown>) {
   vi.stubGlobal('$fetch', vi.fn(fetch))
-  const w = mount(WayButtonsPage, { global: { stubs: { ...NUXT_UI_PAGE_STUBS, WayButtonTrack: { props: ['operationNo', 'start', 'end', 'nextOperationNo'], template: '<div :data-next="nextOperationNo"><div data-test="panel" @click="$emit(\'close\')">{{ operationNo }} {{ start }} {{ end }}</div><slot name="header" /><slot /></div>' }, UInput: { props: ['modelValue', 'type'], emits: ['update:modelValue'], template: '<input :type="type" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)">' }, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } } })
+  const w = mount(WayButtonsPage, { global: { stubs: { ...NUXT_UI_PAGE_STUBS, WayButtonRoadsMap: { props: ['remembered', 'detected'], template: '<div data-test="roads-map" @click="$emit(\'close\')">{{ JSON.stringify([remembered, detected]) }}</div>' }, WayButtonTrack: { props: ['operationNo', 'start', 'end', 'nextOperationNo', 'roads'], template: '<div :data-roads="JSON.stringify(roads)" :data-next="nextOperationNo"><div data-test="panel" @click="$emit(\'close\')">{{ operationNo }} {{ start }} {{ end }}</div><slot name="header" /><slot /></div>' }, UInput: { props: ['modelValue', 'type'], emits: ['update:modelValue'], template: '<input :type="type" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)">' }, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } } })
   await flushPromises()
   return w
 }
@@ -196,6 +196,28 @@ describe('/way-buttons', () => {
     await flushPromises()
     expect([count('confirmed'), count('ignore')]).toEqual(['1', '1'])
     w.unmount()
+  })
+
+  it('記憶済みの道と、その道で自動検知した場所を 1 枚の地図に出す。経路には自分以外の記憶済みの道を重ねる', async () => {
+    const road = (operation_no: string, lat: number) => ({ operation_no, button: '専用', start: '2026-01-05 09:01:40', note: '国道', driver_cds: ['11'], points: [[0, lat, 131, 0], [60, lat, 131.1, 70]] })
+    const line = (lat: number) => [{ lat, lng: 131 }, { lat, lng: 131.1 }]
+    const w = await open(async () => ({
+      month: '2026-01', highway_year: 2025, reviews: [], remembered: [road('1', 34), road('9', 35)],
+      operations: [
+        { ...op, operation_no: '1', driver_cds: ['11'], ways: [way('candidate', 9)] },
+        { ...op, operation_no: '2', driver_cds: ['11'], ways: [{ ...way('candidate', 9), auto: 'confirmed' }] },
+      ],
+    }))
+    await w.find('[data-test="roads"]').trigger('click')
+    const [remembered, detected] = JSON.parse(w.find('[data-test="roads-map"]').text())
+    expect(remembered).toMatchObject([{ lat: 34, lng: 131, text: '要記憶: 2026-01-05 09:01:40 山田 太郎「専用」 国道', paths: [line(34)] }, { lat: 35 }])
+    expect(detected).toEqual([{ lat: 35, lng: 139, text: '自動検知: 2026-01-05 09:01:40 山田 太郎「専用」 最高 80 km/h' }])
+    await w.find('[data-test="roads-map"]').trigger('click')
+    expect(w.find('[data-test="roads-map"]').exists()).toBe(false)
+
+    await w.find('[data-test="track"]').trigger('click') // 運行 1 を開く
+    expect(JSON.parse(w.find('[data-roads]').attributes('data-roads')!)).toEqual([line(35)])
+    w.unmount() // 開いたままだと、次のテストのキーを拾う
   })
 
   it('自動の区分は理由つきで入り、人の印が先。「要記憶」を付けると、閉じた後に読み直してほかの候補へ効かせる', async () => {

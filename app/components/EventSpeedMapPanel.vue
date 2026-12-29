@@ -12,8 +12,6 @@
  * 地図描画に専念する (dumb component、Google Maps 描画コンポーネントは他と同様
  * unit test 対象外のため、ロジックを持ち込まないことでテスト可能な範囲を保つ)。
  */
-import { Loader } from '@googlemaps/js-api-loader'
-import { currentAccessToken } from '~/utils/api'
 import { formatNet780Ts, buildSpeedChartData } from '~/utils/net780'
 import type { SpeedColoredSegment, Net780SpeedPoint } from '~/utils/net780'
 import type { Net780DataStatus } from '~/composables/useNet780OperationData'
@@ -34,6 +32,8 @@ const props = defineProps<{
   limit?: { kmh: number, over: string, under: string }
   /** 地図の開始・終了のピンに書く文字。 */
   markerLabels?: [start: string, end: string]
+  /** 経路の下に太く敷く道 (地図の範囲合わせには使わない)。 */
+  roads?: { color: string, label: string, paths: google.maps.LatLngLiteral[][] }
 }>()
 
 // --- 速度チャート (Map の下、`Net780OperationSummary.vue` と同じ描画ロジックを
@@ -65,46 +65,10 @@ const limitY = computed(() => {
 const emit = defineEmits<{ close: [] }>()
 
 const mapEl = ref<HTMLDivElement | null>(null)
-const loadError = ref<string | null>(null)
+const { ensureMap, loadError } = useGoogleMap(mapEl)
 
-let map: google.maps.Map | null = null
-let markerLib: google.maps.MarkerLibrary | null = null
 let polylines: google.maps.Polyline[] = []
 let markers: google.maps.marker.AdvancedMarkerElement[] = []
-
-async function ensureMap(): Promise<google.maps.Map | null> {
-  if (map) return map
-  try {
-    // GOOGLEMAP_KEY_SECRET は Cloudflare Secrets Store binding なので server route
-    // 経由で解決した文字列を取得する (vid-check / net780 と同じ endpoint を共用)。
-    // 同一オリジンなので cookie (`logi_auth_token`) は自動で載るが、cookie の無い
-    // 経路でも通るよう `Authorization: Bearer` も明示する — 鍵を返す口が
-    // `requireAuth` を通すようになった (Refs #988)。
-    const mapKeyToken = currentAccessToken()
-    const { key } = await $fetch('/api/vid-check/map-key', {
-      headers: mapKeyToken ? { authorization: `Bearer ${mapKeyToken}` } : {},
-    })
-    if (!key) {
-      loadError.value = 'Google Maps API key が未設定です (GOOGLEMAP_KEY_SECRET)'
-      return null
-    }
-    const loader = new Loader({ apiKey: key, version: 'weekly' })
-    const { Map } = await loader.importLibrary('maps')
-    markerLib = await loader.importLibrary('marker')
-    if (!mapEl.value) return null
-    map = new Map(mapEl.value, {
-      center: { lat: 35.0, lng: 135.0 },
-      zoom: 5,
-      // AdvancedMarkerElement は有効な mapId を要求する (DEMO_MAP_ID で登録不要)。
-      mapId: 'DEMO_MAP_ID',
-    })
-    return map
-  }
-  catch (e) {
-    loadError.value = e instanceof Error ? e.message : String(e)
-    return null
-  }
-}
 
 function clearOverlays() {
   for (const line of polylines) line.setMap(null)
@@ -123,13 +87,17 @@ function pinLabel(text: string | undefined, background: string): HTMLElement | u
 }
 
 async function redraw() {
-  const m = await ensureMap()
-  if (!m || !markerLib) return
+  const ready = await ensureMap()
+  if (!ready) return
+  const { map: m, markerLib } = ready
   clearOverlays()
 
   const segs = props.segments
   if (segs.length === 0) return
 
+  for (const path of props.roads?.paths ?? []) {
+    polylines.push(new google.maps.Polyline({ path, strokeColor: props.roads!.color, strokeOpacity: 0.45, strokeWeight: 14, zIndex: 0, map: m }))
+  }
   const bounds = new google.maps.LatLngBounds()
   for (const seg of segs) {
     const path = [
@@ -141,6 +109,7 @@ async function redraw() {
       strokeColor: seg.color,
       strokeOpacity: 0.9,
       strokeWeight: 4,
+      zIndex: 1,
       map: m,
     }))
     bounds.extend(path[0]!)
@@ -169,7 +138,7 @@ async function redraw() {
   void listener
 }
 
-watch(() => props.segments, redraw)
+watch([() => props.segments, () => props.roads], redraw)
 
 watch(() => props.status, (s) => {
   if (s === 'ready') redraw()
@@ -300,6 +269,9 @@ const overlayKind = computed<OverlayKind>(() => {
         </span>
         <span class="flex items-center gap-1">
           <span class="inline-block w-4 h-1.5 rounded" :style="{ background: limit.under }" />{{ limit.kmh }}km/h 以下
+        </span>
+        <span v-if="roads?.paths.length" class="flex items-center gap-1">
+          <span class="inline-block w-4 h-2.5 rounded opacity-50" :style="{ background: roads.color }" />{{ roads.label }}
         </span>
       </template>
       <template v-else>

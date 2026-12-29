@@ -3,6 +3,7 @@ import { currentAccessToken, getDrivers } from '~/utils/api'
 import { ONPREM_DTAKO_COMP_ID } from '~/utils/dtako-comps'
 import { b64urlUtf8 } from '~/composables/useTheearthSession'
 import { describeCaughtError } from '@ohishi-exp/dtako-kit'
+import { trackPaths, type TrackPoint } from '~/utils/way-button-map'
 
 /**
  * 「専用」「高速」ボタンを、自動車専用道の上に居ないのに押して 65km/h を超えた操作の一覧。
@@ -44,7 +45,9 @@ interface WayReview {
   reviewed_by: string | null
   reviewed_at: string
 }
-interface WaysResponse { month: string, highway_year: number, operations: WayOperation[], reviews: WayReview[] }
+/** 「要記憶」を付けた操作の線 (全部の月) */
+interface RememberedRoad { operation_no: string, button: string, start: string, note: string, driver_cds: string[], points: TrackPoint[] }
+interface WaysResponse { month: string, highway_year: number, operations: WayOperation[], reviews: WayReview[], remembered?: RememberedRoad[] }
 
 const now = new Date()
 const month = ref(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`)
@@ -227,6 +230,20 @@ function editText({ kind, origin, now, moving_secs: secs }: WayEdit): string {
   return `${text(now!)} の間に ${duration(secs!)} 動いている`
 }
 
+const showRoads = ref(false)
+const remembered = computed(() => (data.value?.remembered ?? []).map(r => ({
+  key: `${r.operation_no}-${r.button}-${r.start}`,
+  lat: r.points[0]![1],
+  lng: r.points[0]![2],
+  text: `要記憶: ${r.start} ${driverLabel(r.driver_cds)}「${r.button}」 ${r.note}`,
+  paths: trackPaths(r.points),
+})))
+const detected = computed(() => candidates.value.filter(c => !c.review && c.way.auto === 'confirmed').map(({ op, way }) => ({
+  lat: way.lat!, lng: way.lon!, text: `自動検知: ${way.start} ${driverLabel(op.driver_cds)}「${way.button}」 最高 ${Math.round(way.max_kmh)} km/h`,
+})))
+/** 経路の下に敷く道。見ている操作そのものの線は除く (自分が覚えた道に重なるのは当たり前なので) */
+const openedRoads = computed(() => remembered.value.filter(r => r.key !== queue.value[at.value]).flatMap(r => r.paths))
+
 const analyzed = computed(() => data.value?.operations.filter(o => o.ways).length ?? 0)
 const waiting = computed(() => data.value?.operations.filter(o => !o.ways && !o.error).length ?? 0)
 const failed = computed(() => data.value?.operations.filter(o => !o.ways && o.error) ?? [])
@@ -346,6 +363,9 @@ onMounted(() => {
         >
           {{ t.label }} ({{ inTab(t.key).length }})
         </UButton>
+        <UButton v-if="remembered.length" size="xs" variant="ghost" icon="i-lucide-map" data-test="roads" @click="showRoads = true">
+          記憶済みの道を地図で見る
+        </UButton>
       </div>
       <p v-if="tab === 'false_positive'" class="text-sm text-gray-500 mb-3" data-test="to-add">
         道路データに足す前 {{ shown.filter(c => !c.way.on_road).length }} 回 ・ 取り込み済み {{ shown.filter(c => c.way.on_road).length }} 回
@@ -445,12 +465,14 @@ onMounted(() => {
       </p>
     </template>
 
+    <WayButtonRoadsMap v-if="showRoads" :remembered="remembered" :detected="detected" @close="showRoads = false" />
     <WayButtonTrack
       v-if="opened"
       :operation-no="opened.op.operation_no"
       :start="opened.way.start"
       :end="opened.way.end"
       :next-operation-no="nextOperationNo"
+      :roads="openedRoads"
       @close="at = -1"
     >
       <template #header>

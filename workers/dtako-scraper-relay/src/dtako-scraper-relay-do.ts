@@ -3521,6 +3521,8 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       month,
       highway_year: highways.year,
       reviews,
+      // 「要記憶」の道 (全部の月)。画面が地図に重ねる
+      remembered: roads.map(({ operationNo: _, driver_cds, ...road }) => ({ ...road, driver_cds: JSON.parse(driver_cds) })),
       operations: results.map(({ tracks, ...r }) => ({
         ...r,
         driver_cds: JSON.parse(r.driver_cds),
