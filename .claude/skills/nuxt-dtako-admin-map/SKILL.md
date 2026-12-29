@@ -1695,7 +1695,8 @@ autofill の手がかりとして要る。
 一般道で「専用」「高速」を押すと車載機の速度警告が 65 → 90km/h に緩む。それを NET780 の生データから拾う。
 
 - **cron `45 5,11,17,23 * * *`** (JST 2:45 から 6 時間ごと、本番だけ) → DO `/cron/net780-watch` (`runNet780Watch`)。
-  運行の一覧は社内 (`reading-dates`)、zip は既存の `searchAndArchiveNet780` (R2 + `dtako_uploads`)。待ち行列は無く、
+  運行の一覧は社内 (`reading-dates`)。zip は運行NO で直接取り (検索しない)、既存のアーカイブ (R2 + `dtako_uploads`) に
+  **7 日の期限つき** (`expires_at`) で置いて、過ぎたら毎回の最初に消す。期限が NULL の行は消さない。待ち行列は無く、
   毎回「直近 7 日に帰庫して未解析の運行」を選び直す (`net780-watch.ts`)。1 運行 5 回まで、1 回 10 分まで
 - **判定は `net780-analysis.ts`**。道路は国土数値情報 N06 (`n06-highways.json`、年 1 回 `scripts/n06/build.mjs` で更新)。
   N06 は自動車専用道だけで、普通のバイパスは載らない (一般道扱いで正しい)

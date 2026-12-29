@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { net780WatchWindow, pendingOperations, pickWatchOperations } from "../src/net780-watch";
+import { countByDay, net780WatchWindow, pendingOperations, pickWatchOperations } from "../src/net780-watch";
 
 const FROM = "2026-01-01 00:00:00";
 const TO = "2026-01-08 00:00:00";
@@ -39,6 +39,13 @@ describe("pickWatchOperations", () => {
   });
   it("items が無い応答は 0 件と読まずに失敗", () => {
     expect(() => pickWatchOperations([null], FROM, TO)).toThrow("items がありません");
+  });
+});
+
+describe("countByDay", () => {
+  it("帰庫の日ごとに数える", () => {
+    const items = [row(A, "2026-01-03 10:00:00"), row(B, "2026-01-04 10:00:00"), row("2601020700000000000103", "2026-01-04 01:00:00")];
+    expect(Object.entries(countByDay(pickWatchOperations([{ items }], FROM, TO)))).toEqual([["2026-01-04", 2], ["2026-01-03", 1]]);
   });
 });
 

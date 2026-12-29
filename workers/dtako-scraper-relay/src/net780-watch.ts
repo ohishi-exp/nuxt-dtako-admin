@@ -14,6 +14,9 @@ export const NET780_WATCH_MAX_ATTEMPTS = 5;
 /** 1 回で新しい運行に着手する時間の上限。残りは次の回。 */
 export const NET780_WATCH_BUDGET_MS = 10 * 60 * 1000;
 
+/** 解析のために取った zip を R2 に置いておく日数。過ぎたら消す (必要なら theearth から取り直せる)。 */
+export const NET780_WATCH_ZIP_DAYS = 7;
+
 export interface Net780WatchOperation {
   operationNo: string;
   driverCds: string[];
@@ -59,4 +62,14 @@ export function pendingOperations(
 ): Net780WatchOperation[] {
   const skip = new Set(rows.filter((r) => r.done || r.attempts >= NET780_WATCH_MAX_ATTEMPTS).map((r) => r.operation_no));
   return ops.filter((o) => !skip.has(o.operationNo));
+}
+
+/** 帰庫の日ごとの件数 (新しい日から)。新しい順に処理するので、残りがどの日まで進んだかをログで読める。 */
+export function countByDay(ops: readonly Net780WatchOperation[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const o of ops) {
+    const day = o.endedAt.slice(0, 10);
+    out[day] = (out[day] ?? 0) + 1;
+  }
+  return out;
 }
