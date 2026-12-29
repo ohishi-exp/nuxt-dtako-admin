@@ -2,8 +2,8 @@
 
 export const REVIEW_NOTE_MAX = 500;
 
-/** 確認済み / 誤検知 / 要記憶 (自動で仕分けるために覚えておきたい例) */
-const STATUSES = ["confirmed", "false_positive", "remember"] as const;
+/** 確認済み / 誤検知 / 要記憶 (65km/h 超がありえない一般道。自動で仕分けるために覚える) / 無視 */
+const STATUSES = ["confirmed", "false_positive", "remember", "ignore"] as const;
 
 export interface Net780Review {
   operationNo: string;

@@ -4,7 +4,7 @@ import { parseNet780Review, REVIEW_NOTE_MAX } from "../src/net780-review";
 const ok = { operation_no: "2601050500000000000101", button: "高速", start: "2026-01-05 09:00:00", status: "confirmed" };
 
 describe("parseNet780Review", () => {
-  it.each(["confirmed", "false_positive", "remember"])("印は 3 種類: %s", (status) => {
+  it.each(["confirmed", "false_positive", "remember", "ignore"])("印は 4 種類: %s", (status) => {
     expect(parseNet780Review({ ...ok, status })).toMatchObject({ status });
   });
   it("メモは省略でき、前後の空白を落とす。null は印を外す", () => {

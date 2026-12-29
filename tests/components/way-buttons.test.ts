@@ -40,7 +40,7 @@ describe('/way-buttons', () => {
     const rows = w.findAll('tbody tr')
     expect(rows).toHaveLength(1)
     expect(rows[0]!.findAll('td').map(td => td.text().replace(/\s+/g, ' '))).toEqual([
-      '2026-01-05 09:01:40', '山田 太郎・12', '専用', '62 km/h', '80 km/h', '1分39秒', '経路 押した地点', '詳細', '確認済み誤検知要記憶',
+      '2026-01-05 09:01:40', '山田 太郎・12', '専用', '62 km/h', '80 km/h', '1分39秒', '経路 押した地点', '詳細', '確認済み誤検知要記憶無視',
     ])
     expect(rows[0]!.findAll('a').map(a => a.attributes('href'))).toEqual([
       'https://www.google.com/maps?q=35,139', `/operations/${op.operation_no}`,
@@ -88,15 +88,15 @@ describe('/way-buttons', () => {
       return { month: '2026-01', highway_year: 2025, reviews: [], operations: [{ ...op, driver_cds: ['11'], ways: [way('candidate', 98.5)] }] }
     })
     const target = { operation_no: op.operation_no, button: '専用', start: '2026-01-05 09:01:40' }
-    const counts = () => ['open', 'confirmed', 'false_positive', 'remember'].map(k => w.find(`[data-test="tab-${k}"]`).text().match(/\d+/)![0]).join()
+    const counts = () => ['open', 'confirmed', 'false_positive', 'remember', 'ignore'].map(k => w.find(`[data-test="tab-${k}"]`).text().match(/\d+/)![0]).join()
     const press = async (name: string) => {
       await w.find(`[data-test="${name}"]`).trigger('click')
       await flushPromises()
     }
-    expect(counts()).toBe('1,0,0,0')
+    expect(counts()).toBe('1,0,0,0,0')
 
     await press('false_positive')
-    expect(counts()).toBe('0,0,1,0')
+    expect(counts()).toBe('0,0,1,0,0')
     expect(w.findAll('tbody tr')).toHaveLength(0)
 
     await press('tab-false_positive')
@@ -107,14 +107,14 @@ describe('/way-buttons', () => {
     fail = true
     await press('confirmed')
     expect(w.find('[data-test="save-error"]').text()).toBe('保存できません')
-    expect(counts()).toBe('0,0,1,0')
+    expect(counts()).toBe('0,0,1,0,0')
 
     fail = false
     await press('confirmed')
-    expect(counts()).toBe('0,1,0,0')
+    expect(counts()).toBe('0,1,0,0,0')
     await press('tab-confirmed')
     await press('reopen')
-    expect(counts()).toBe('1,0,0,0')
+    expect(counts()).toBe('1,0,0,0,0')
     expect(sent).toEqual([
       { ...target, status: 'false_positive', note: '' },
       { ...target, status: 'false_positive', note: '西名阪' },
@@ -123,7 +123,7 @@ describe('/way-buttons', () => {
     ])
   })
 
-  it('モーダルでは ↑↓ で前後の候補へ、A/S/D で印を付けて次へ進み、↑ で戻って F/G で直せる', async () => {
+  it('モーダルでは ↑↓ で前後の候補へ、A/S/D/F で印を付けて次へ進み、↑ で戻って G/H で直せる', async () => {
     const sent: unknown[] = []
     let fail = false
     const w = await open(async (url?: string, opts?: { body?: any }) => {
@@ -153,7 +153,7 @@ describe('/way-buttons', () => {
     // 押しっぱなし・Ctrl+A・未確認へのメモ (印がまだ無い) では動かない
     await key('ArrowDown', { repeat: true })
     expect(await key('KeyA', { ctrlKey: true })).toBe(false)
-    await key('KeyF')
+    await key('KeyG')
     expect(now()).toContain('2 / 3')
     expect(sent).toEqual([])
 
@@ -169,14 +169,30 @@ describe('/way-buttons', () => {
     await key('ArrowUp')
     expect(now()).toMatch(/^2 \/ 3.*誤検知$/)
     vi.stubGlobal('prompt', () => '西名阪')
-    await key('KeyF')
-    expect(now()).toMatch(/^2 \/ 3.*誤検知 西名阪$/)
     await key('KeyG')
+    expect(now()).toMatch(/^2 \/ 3.*誤検知 西名阪$/)
+    await key('KeyH')
     expect(now()).toMatch(/^2 \/ 3.*未確認$/)
     await key('KeyA')
     await key('KeyD')
     expect(now()).toMatch(/^3 \/ 3.*要記憶$/)
     expect(sent).toEqual([['2', 'false_positive', ''], ['2', 'false_positive', '西名阪'], ['2', null, ''], ['2', 'confirmed', ''], ['3', 'remember', '']])
+    w.unmount()
+  })
+
+  it('北海道で押した操作は印が無くても「無視」に入り、印を付ければそちらに移る。青森は未確認', async () => {
+    const at = (lat: number | null, lon: number, operation_no: string) => ({ ...op, operation_no, driver_cds: ['11'], ways: [{ ...way('candidate', 9), lat, lon }] })
+    const w = await open(async (url?: string, opts?: { body?: any }) => url!.endsWith('/review')
+      ? { review: { ...opts!.body, reviewed_by: null, reviewed_at: '2026-01-06T00:00:00Z' } }
+      : { month: '2026-01', highway_year: 2025, reviews: [], operations: [at(43.06, 141.35, '1'), at(41.43, 140.11, '2'), at(41.53, 140.91, '3'), at(41.25, 140.34, '4'), at(null, 0, '5')] })
+    const count = (k: string) => w.find(`[data-test="tab-${k}"]`).text().match(/\d+/)![0]
+    expect([count('open'), count('ignore')]).toEqual(['3', '2'])
+    await w.find('[data-test="tab-ignore"]').trigger('click')
+    await w.find('[data-test="track"]').trigger('click')
+    expect(w.find('[data-test="opened-review"]').text()).toBe('無視 (北海道のため自動)')
+    await w.find('[data-test="confirmed"]').trigger('click')
+    await flushPromises()
+    expect([count('confirmed'), count('ignore')]).toEqual(['1', '1'])
     w.unmount()
   })
 

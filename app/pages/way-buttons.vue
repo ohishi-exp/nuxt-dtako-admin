@@ -29,7 +29,7 @@ interface WayOperation {
   ways: WayUse[] | null
   error: string | null
 }
-type ReviewStatus = 'confirmed' | 'false_positive' | 'remember'
+type ReviewStatus = 'confirmed' | 'false_positive' | 'remember' | 'ignore'
 /** 人が付けた印。無ければ未確認 */
 interface WayReview {
   operation_no: string
@@ -67,9 +67,14 @@ const TABS = [
   { key: 'confirmed', label: '確認済み' },
   { key: 'false_positive', label: '誤検知' },
   { key: 'remember', label: '要記憶' },
+  { key: 'ignore', label: '無視' },
 ] as const
 const tab = ref<(typeof TABS)[number]['key']>('open')
-const inTab = (key: string) => candidates.value.filter(c => (c.review?.status ?? 'open') === key)
+/** 北海道 (青森の下北半島は除く)。一般道でも 65km/h を超えて流れるので、印が無くても「無視」に入れる。 */
+const inHokkaido = ({ lat, lon }: WayUse) => lat !== null && lon !== null && (lat > 41.56 || (lat > 41.35 && lon < 140.8))
+/** 今の区分。人が付けた印が先 */
+const statusOf = ({ way, review }: Candidate): (typeof TABS)[number]['key'] => review?.status ?? (inHokkaido(way) ? 'ignore' : 'open')
+const inTab = (key: string) => candidates.value.filter(c => statusOf(c) === key)
 const shown = computed(() => inTab(tab.value))
 
 const savingKey = ref<string | null>(null)
@@ -104,7 +109,7 @@ async function editNote(c: Candidate): Promise<boolean> {
 }
 
 /** 印を付けるキー。押したら次の候補へ進む。 */
-const MARK_KEYS: Record<ReviewStatus, string> = { confirmed: 'A', false_positive: 'S', remember: 'D' }
+const MARK_KEYS: Record<ReviewStatus, string> = { confirmed: 'A', false_positive: 'S', remember: 'D', ignore: 'F' }
 interface Action {
   key: string
   label: string
@@ -119,8 +124,8 @@ const ACTIONS: Action[] = [
   ...TABS.flatMap(({ key: status, label }): Action[] => status === 'open'
     ? []
     : [{ key: MARK_KEYS[status], label, test: status, status, usable: r => r?.status !== status, run: c => saveReview(c, status, c.review?.note ?? '') }]),
-  { key: 'F', label: 'メモ', test: 'note', usable: r => r !== null, run: editNote },
-  { key: 'G', label: '未確認に戻す', test: 'reopen', usable: r => r !== null, run: c => saveReview(c, null, '') },
+  { key: 'G', label: 'メモ', test: 'note', usable: r => r !== null, run: editNote },
+  { key: 'H', label: '未確認に戻す', test: 'reopen', usable: r => r !== null, run: c => saveReview(c, null, '') },
 ]
 
 /** 経路のモーダルで順に見る候補。開いた時の並びで固定する (印を付けた候補が一覧から消えても ↑ で戻れるように)。 */
@@ -231,7 +236,7 @@ onMounted(() => {
     <p class="text-sm text-gray-500 dark:text-gray-400 mb-4">
       「専用」「高速」を押してから切るまで一度も自動車専用道に乗らず、65km/h (一般道の警告の設定値) を 5 秒以上超えた操作の一覧です。
       手前で押した・降りた後に切り忘れた操作は出ません。
-      終わった運行を 6 時間ごとに調べて足しています。
+      終わった運行を 6 時間ごとに調べて足しています。北海道で押した操作は、はじめから「無視」に入ります。
     </p>
 
     <div class="flex items-end gap-3 mb-4">
@@ -407,7 +412,7 @@ onMounted(() => {
         >
           <kbd class="font-bold">{{ a.key }}</kbd> {{ a.label }}
         </UButton>
-        <span class="text-sm" data-test="opened-review">{{ TABS.find(t => t.key === (opened!.review?.status ?? 'open'))!.label }} {{ opened.review?.note }}</span>
+        <span class="text-sm" data-test="opened-review">{{ TABS.find(t => t.key === statusOf(opened!))!.label }}{{ !opened.review && statusOf(opened) === 'ignore' ? ' (北海道のため自動)' : '' }} {{ opened.review?.note }}</span>
         <span v-if="saveError" class="text-sm text-red-600 dark:text-red-400" data-test="opened-error">{{ saveError }}</span>
       </div>
     </WayButtonTrack>
