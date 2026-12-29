@@ -989,6 +989,7 @@ const KINTAI_SINGLE_COMP_PATHS = new Set([
   "/restraint-api/kintai/onprem-month-operations",
   // NET780 の「専用」「高速」ボタンの判定 (対象の運行は社内のデジタコの運行)
   "/restraint-api/net780-ways",
+  "/restraint-api/net780-ways/run",
   // 上の口の写し (R2)
   "/restraint-api/kintai/archive",
   "/restraint-api/kintai/diff-cache",
@@ -3288,19 +3289,35 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     return { ope_no: item.opeNo, status: "archived", bytes: zip.byteLength, zip };
   }
 
-  /** POST /cron/net780-watch — body `{comp_id}`。受理だけ返し、本体は [`runNet780Watch`]。 */
+  /** [`runNet780Watch`] が走っている間 true (定期実行と画面の「今すぐ調べる」を重ねない)。 */
+  private net780WatchRunning = false;
+
+  /**
+   * POST /cron/net780-watch — body `{comp_id, date?}`。受理だけ返し、本体は [`runNet780Watch`]。
+   * `date` (画面で日を選んだとき) があれば、その日に帰庫した運行だけを調べる。
+   */
   private async handleCronNet780Watch(request: Request): Promise<Response> {
-    const body = (await request.json().catch(() => null)) as { comp_id?: unknown } | null;
+    const body = (await request.json().catch(() => null)) as { comp_id?: unknown; date?: unknown } | null;
     const compId = typeof body?.comp_id === "string" ? body.comp_id : "";
+    let date: string | null = null;
+    if (body?.date) {
+      const parsed = parseReadDate(body.date, new Date());
+      if ("error" in parsed) return dvrJsonError(400, "日付は今日までの YYYY-MM-DD で指定してください");
+      date = parsed.readDate;
+    }
     const account = await this.resolveAccount(compId);
     if (!account) return dvrJsonError(400, `comp_id=${compId} が DTAKO_ACCOUNTS に見つかりません`);
     const reader = await this.kintaiReaderFor(compId);
     const db = this.env.DTAKO_DB;
     if (!reader || !db) return dvrJsonError(503, "勤怠 Worker か DTAKO_DB の binding がありません");
+    if (this.net780WatchRunning) return dvrJsonError(409, "いま調べている最中です。終わってからもう一度押してください");
+    this.net780WatchRunning = true;
     this.ctx.waitUntil(
-      this.runNet780Watch(account, reader, db).catch((err) =>
-        console.error(JSON.stringify({ net780_watch: "error", comp_id: compId, error: describeUnknownError(err) })),
-      ),
+      this.runNet780Watch(account, reader, db, date)
+        .catch((err) => console.error(JSON.stringify({ net780_watch: "error", comp_id: compId, error: describeUnknownError(err) })))
+        .finally(() => {
+          this.net780WatchRunning = false;
+        }),
     );
     return Response.json({ accepted: true, comp_id: compId }, { status: 202 });
   }
@@ -3311,11 +3328,11 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
    *
    * `scrapeQueue` には **1 運行ずつ**積む — まとめて 1 つの job にすると、その間ほかの処理を待たせる。
    */
-  private async runNet780Watch(account: DtakoAccountRaw, reader: KintaiReader, db: D1Database): Promise<void> {
+  private async runNet780Watch(account: DtakoAccountRaw, reader: KintaiReader, db: D1Database, date: string | null): Promise<void> {
     const startedMs = Date.now();
     const expired = await this.deleteExpiredNet780Zips(db, account.comp_id, new Date(startedMs).toISOString());
     // 一覧は 1 日ずつ順に読む (社内の DB に重い読みを並べない)。読めない日があっても、覚えている残りは進める
-    for (const day of net780WatchDays(new Date(startedMs))) {
+    for (const day of date ? [date] : net780WatchDays(new Date(startedMs))) {
       try {
         const res = await reader.read(`/api/kintai/reading-dates?date=${day}`);
         if (!res.ok) throw new Error(`reading-dates が ${res.status} を返しました`);
@@ -3328,9 +3345,15 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     const { results: pending } = await db
       .prepare(
         `SELECT operation_no, driver_cds, ended_at FROM net780_analyses
-          WHERE comp_id = ? AND ways IS NULL AND attempts < ? AND ended_at >= ? ORDER BY ended_at DESC`,
+          WHERE comp_id = ? AND ways IS NULL AND attempts < ? AND ended_at >= ? AND ended_at < ? ORDER BY ended_at DESC`,
       )
-      .bind(account.comp_id, NET780_WATCH_MAX_ATTEMPTS, jstDaysAgo(new Date(startedMs), NET780_WATCH_DAYS))
+      .bind(
+        account.comp_id,
+        // 人が日を選んだときは、回数を使い切った運行ももう一度試す
+        date ? Number.MAX_SAFE_INTEGER : NET780_WATCH_MAX_ATTEMPTS,
+        date ?? jstDaysAgo(new Date(startedMs), NET780_WATCH_DAYS),
+        date ? `${date} 99` : "9999",
+      )
       .all<Net780PendingRow>();
 
     const index = buildHighwayIndex(n06Highways);
@@ -3358,6 +3381,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       JSON.stringify({
         net780_watch: "done",
         comp_id: account.comp_id,
+        date,
         expired,
         tried,
         failed,
@@ -6476,6 +6500,17 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
     if (url.pathname === "/restraint-api/net780-ways" && request.method === "GET") {
       return this.handleNet780Ways(record!, url);
+    }
+    if (url.pathname === "/restraint-api/net780-ways/run" && request.method === "POST") {
+      // 画面の「今すぐ調べる」。theearth のログインを持つ会社の DO へ渡す (会社はセッションから。本文の値は使わない)
+      const body = (await request.json().catch(() => null)) as { date?: unknown } | null;
+      const stub = this.env.RELAY.get(this.env.RELAY.idFromName(`scraper-comp-${record!.compId}`));
+      const res = await stub.fetch("https://relay.internal/cron/net780-watch", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ comp_id: record!.compId, date: body?.date }),
+      });
+      return new Response(res.body, { status: res.status, headers: { "Content-Type": "application/json" } });
     }
     if (url.pathname === "/restraint-api/kintai/onprem-month-operations" && request.method === "GET") {
       return this.handleKintaiOnpremMonthOperations(record!, url);
