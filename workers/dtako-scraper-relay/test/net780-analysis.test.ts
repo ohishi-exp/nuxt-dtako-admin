@@ -8,7 +8,7 @@ import {
   parseGpd,
   type WayUse,
 } from "../src/net780-analysis";
-import n06 from "../src/n06-highways.json";
+import highways from "../src/highways.json";
 import { wallSeconds } from "../src/net780-spd";
 
 // 緯度 35 度を東西に走る 1 本 (途中に長さ 0 の線分を挟む)
@@ -46,10 +46,10 @@ describe("isOnHighway", () => {
     expect(isOnHighway(INDEX, 35, 139.102)).toBe(false);
     expect(isOnHighway(INDEX, 43, 141)).toBe(false);
   });
-  it("同梱の道路データで、東名の路線上と海の上を見分ける", () => {
-    const real = buildHighwayIndex(n06);
-    const [lon, lat] = n06.lines[0];
-    expect(isOnHighway(real, lat / 1e5, lon / 1e5)).toBe(true);
+  it("同梱の道路データに、国のデータに無い専用道 (有明海沿岸道路・島原道路) も載っている", () => {
+    const real = buildHighwayIndex(highways);
+    expect(isOnHighway(real, 33.201, 130.2144)).toBe(true);
+    expect(isOnHighway(real, 32.8389, 130.0102)).toBe(true);
     expect(isOnHighway(real, 34, 139)).toBe(false);
   });
 });
@@ -96,7 +96,7 @@ describe("analyzeNet780", () => {
     expect(w).toMatchObject({ button: "高速", verdict: "ok", max_kmh: 85, off_route_over_secs: 0 });
   });
 
-  it.each([[240, "ok"], [420, "candidate"]])("高速を降りた後の押しっぱなし %i 秒は %s", (tail, verdict) => {
+  it.each([[240, "ok"], [3000, "partial"]])("一度でも路線に乗っていれば候補にしない (降りた後 %i 秒は %s)", (tail, verdict) => {
     const left = 1300;
     const w = one({
       evd: evd([100, 0x16], [left + tail, 0x26]),

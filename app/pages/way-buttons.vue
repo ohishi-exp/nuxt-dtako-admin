@@ -14,7 +14,7 @@ interface WayUse {
   button: string
   start: string
   end: string
-  verdict: 'candidate' | 'record' | 'ok' | 'unknown'
+  verdict: 'candidate' | 'record' | 'partial' | 'ok' | 'unknown'
   start_kmh: number | null
   max_kmh: number
   off_route_over_secs: number
@@ -113,7 +113,8 @@ onMounted(() => {
       専用・高速ボタンの確認
     </h1>
     <p class="text-sm text-gray-500 dark:text-gray-400 mb-4">
-      自動車専用道の上に居ないのに「専用」「高速」を押し、65km/h (一般道の警告の設定値) を 5 秒以上超えた操作の一覧です。
+      「専用」「高速」を押してから切るまで一度も自動車専用道に乗らず、65km/h (一般道の警告の設定値) を 5 秒以上超えた操作の一覧です。
+      手前で押した・降りた後に切り忘れた操作は出ません。
       終わった運行を 6 時間ごとに調べて足しています。
     </p>
 
@@ -203,7 +204,7 @@ onMounted(() => {
 
       <p class="mt-6 text-xs text-gray-500">
         標識で制限速度が 60km/h より高い一般道や、{{ data.highway_year + 1 }} 年以降に開通した専用道も候補に出ます。場所を地図で確かめてください。
-        出典: 国土数値情報 (高速道路時系列データ {{ data.highway_year }} 年) (国土交通省) を加工して作成
+        出典: 国土数値情報 (高速道路時系列データ {{ data.highway_year }} 年) (国土交通省)、© OpenStreetMap contributors (ODbL) を加工して作成
       </p>
     </template>
   </div>
