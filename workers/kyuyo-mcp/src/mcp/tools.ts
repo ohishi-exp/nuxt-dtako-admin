@@ -4222,8 +4222,8 @@ interface WayButtonsResponse {
       off_route_over_secs: number;
       lat: number | null;
       lon: number | null;
-      on_road?: boolean;
-      auto?: "false_positive" | "confirmed" | null;
+      judge?: "out" | "ok" | "unknown";
+      unknown_roads?: string[];
     }> | null;
   }>;
   reviews: Array<{ operation_no: string; button: string; start: string; status: string; note: string }>;
@@ -4233,14 +4233,13 @@ export const getWayButtonsTool = {
   name: "get_way_buttons",
   description:
     "「専用・高速ボタンの確認」(dtako の /way-buttons) の確認候補の一覧。候補 = 車載器の「専用」「高速」を押してから切るまで" +
-    "一度も自動車専用道に乗らず、65km/h を超えて走った操作。**不正と決まったものではない** (場所と速度だけの判定で、" +
-    "道路データに無い有料道路なども混ざる)。" +
+    "一度も自動車専用道に乗らず、65km/h を超えて走った操作。" +
     "候補ごとに operation_no・driver_cds (乗務員CD)・button・start・end・start_kmh (押した時の速度)・max_kmh・" +
     "over_secs (65km/h 超の秒数)・lat/lon (押した場所)・mark・note を返す。" +
-    "mark は open (未確認) / confirmed (確認済み = 見て問題なし) / false_positive (誤検知) / " +
-    "remember (要記憶 = 65km/h 超がありえない一般道) / ignore (無視)。人の印が無い候補も、道路データに足した道なら " +
-    "false_positive、「要記憶」と同じ道なら confirmed、北海道なら ignore に自動で入る (画面と同じ。marked_by_human が false)。" +
-    "on_road は今の道路データに載っている道か。" +
+    "mark は open (未確認 = 制限速度が分からず人の判断が要る。道の名前は unknown_roads) / confirmed (確認済み = 検知は正しい) / " +
+    "remember (要記憶 = 検知は正しい。同じ道は次から自動でアウト) / false_positive (誤検知 = 押してよい道。同じ道は次から数えない) / ignore (無視)。" +
+    "**アウトの回数は confirmed + remember (outs)。** 人の印が無い候補は自動で決まる (画面と同じ。marked_by_human が false): " +
+    "北海道は ignore、制限 65km/h 以下の道か「要記憶」の道で超えたら confirmed、制限 70km/h 以上など押してよい道だけなら false_positive。" +
     "counts は絞り込む前の区分ごとの件数、pending_operations はまだ判定できていない運行の数。読むだけ。",
   inputSchema: getWayButtonsArgs,
   execute: async (env: Env, { mark, ...body }: z.infer<typeof getWayButtonsArgs>) => {
@@ -4250,14 +4249,14 @@ export const getWayButtonsTool = {
     const all = res.operations.flatMap((op) =>
       (op.ways ?? [])
         .filter((w) => w.verdict === "candidate")
-        .map(({ verdict: _, off_route_over_secs, auto, ...w }) => {
+        .map(({ verdict: _, off_route_over_secs, judge, ...w }) => {
           const review = reviews.get(key(op.operation_no, w));
           return {
             operation_no: op.operation_no,
             driver_cds: op.driver_cds,
             ...w,
             over_secs: off_route_over_secs,
-            mark: review?.status ?? auto ?? (inHokkaido(w) ? "ignore" : "open"),
+            mark: review?.status ?? (inHokkaido(w) ? "ignore" : judge === "out" ? "confirmed" : judge === "ok" ? "false_positive" : "open"),
             marked_by_human: !!review,
             note: review?.note ?? "",
           };
@@ -4269,6 +4268,7 @@ export const getWayButtonsTool = {
     return {
       month: body.month,
       counts,
+      outs: counts.confirmed + counts.remember,
       pending_operations: res.operations.filter((op) => !op.ways).length,
       candidates: mark ? all.filter((c) => c.mark === mark) : all,
     };
@@ -4300,7 +4300,7 @@ const setWayButtonMarkArgs = z
       .enum(NET780_REVIEW_STATUSES)
       .nullable()
       .describe(
-        "confirmed (確認済み = 見て問題なし) / false_positive (誤検知) / remember (要記憶) / ignore (無視)。" +
+        "confirmed (確認済み = 検知は正しい) / false_positive (誤検知 = 押してよい道) / remember (要記憶 = 検知は正しく、この道を覚える) / ignore (無視)。" +
           "null = 印とメモを消して未確認に戻す",
       ),
     note: z
@@ -4329,11 +4329,11 @@ const getWayButtonRoadsToAddArgs = z.object({ comp_id: wayCompId }).strict();
 export const getWayButtonRoadsToAddTool = {
   name: "get_way_button_roads_to_add",
   description:
-    "人が「誤検知」を付けた候補のうち、道路データ (nuxt-dtako-admin の highways.json) に**まだ足していない道**だけを、" +
-    "走った線つきで全部の月から取り出す。added はもう取り込み済みの件数。" +
-    "points は [押してからの秒, 緯度, 経度, 前の点からの最高速度 km/h] で約 1 分に 1 点 (間の直線は走った道ではない)。" +
-    "使い方: 線がどの道かを地図 (OpenStreetMap 等) で確かめ、「専用」「高速」で走ってよい道なら道路データに足す。" +
-    "配信されると、その道の候補は自動で取り込み済みに移る (印を変える必要は無い)。" +
+    "人が「誤検知」を付けた候補のうち、制限速度がどこにも書いておらず、道の全部をまだ道路データ (nuxt-dtako-admin の free-roads.json) に" +
+    "**足していないもの**だけを、走った線つきで全部の月から取り出す。added は対応の要らない件数。" +
+    "同じ所を走った操作は、足さなくても次から数えない。足すのは、まだ走っていない残りの区間も数えないようにするため。" +
+    "points は [押してからの秒, 緯度, 経度, 前の点からの最高速度 km/h] で約 1 分に 1 点 (間の直線は走った道ではない)、unknown_roads は道の名前。" +
+    "使い方: 線がどの道かを地図 (OpenStreetMap 等) で確かめ、押してよい道なら scripts/highways/extra-roads.json に足して extra.mjs を流す。" +
     "普通の一般道だったら足さず、印が合っているかをユーザーに聞く。読むだけ。",
   inputSchema: getWayButtonRoadsToAddArgs,
   execute: async (env: Env, args: z.infer<typeof getWayButtonRoadsToAddArgs>) =>

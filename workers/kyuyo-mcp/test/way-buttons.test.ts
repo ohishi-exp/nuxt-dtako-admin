@@ -59,15 +59,27 @@ describe("get_way_buttons", () => {
     });
   });
 
-  it("人の印が無ければ自動の区分に入れる。人の印が先で、北海道より自動が先", async () => {
-    const auto = { auto: "confirmed", on_road: false };
+  it("人の印が無ければ制限速度の判定で決まる。人の印が先、北海道はその次", async () => {
     const { env } = setup({
-      operations: [{ operation_no: NO, driver_cds: ["11"], ways: [way("09:00:00", auto), way("10:00:00", auto), way("11:00:00", { ...auto, lat: 43, lon: 141.3 })] }],
+      operations: [{
+        operation_no: NO,
+        driver_cds: ["11"],
+        ways: [
+          way("09:00:00", { judge: "out", unknown_roads: [] }),
+          way("10:00:00", { judge: "out" }),
+          way("11:00:00", { judge: "out", lat: 43, lon: 141.3 }),
+          way("11:10:00", { judge: "ok" }),
+          way("11:20:00", { judge: "unknown", unknown_roads: ["国道7号"] }),
+        ],
+      }],
       reviews: [review("10:00:00", "remember")],
     });
-    const { candidates } = await getWayButtonsTool.execute(env, { month: "2026-01" });
-    expect(candidates.map((c) => [c.mark, c.marked_by_human])).toEqual([["confirmed", false], ["remember", true], ["confirmed", false]]);
-    expect(candidates[0]).not.toHaveProperty("auto");
+    const { candidates, outs } = await getWayButtonsTool.execute(env, { month: "2026-01" });
+    expect(candidates.map((c) => [c.mark, c.marked_by_human])).toEqual([
+      ["confirmed", false], ["remember", true], ["ignore", false], ["false_positive", false], ["open", false],
+    ]);
+    expect(candidates[4]).toMatchObject({ unknown_roads: ["国道7号"] });
+    expect(outs).toBe(2);
   });
 
   it("区分で絞っても counts は全体のまま。mark は relay へ送らない", async () => {

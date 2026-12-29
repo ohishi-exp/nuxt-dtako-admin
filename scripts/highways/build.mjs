@@ -7,7 +7,6 @@
 //        area["ISO3166-1"="JP"][admin_level=2]->.j;
 //        (way(area.j)["motorroad"="yes"];way(area.j)["highway"="motorway"];);out tags geom;'
 //   3. node scripts/highways/build.mjs <展開先>/UTF-8/N06-YY_HighwaySection.geojson osm.json 20YY
-//   4. node scripts/highways/extra.mjs   (人が「走ってよい」と決めた道を足す。1〜3 は上書きなので毎回要る)
 //
 // **N06 だけでは足りない。** 有明海沿岸道路・島原道路など、地域高規格道路の自動車専用道が載っておらず、正しく「専用」を
 // 押した操作が候補に出た (2026-12-29)。OSM からは N06 に無い区間だけを足す (容量とメモリのため)。

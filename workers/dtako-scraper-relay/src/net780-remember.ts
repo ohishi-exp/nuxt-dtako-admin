@@ -1,18 +1,21 @@
 /**
- * 人が見なくても区分が決まる候補を、線 (`tracks`) から見分ける pure ロジック。人の印があればそちらが先。
+ * 候補を「アウト」「数えない」「人が判断」に分ける pure ロジック。人の印があればそちらが先。
  *
- * - 判定の後で道路データに足した道を走っていた → 誤検知
- * - 人が「要記憶」(65km/h 超がありえない一般道) を付けた道と同じ道を走っていた → 確認済み
+ * 65km/h を超えた点ごとに、上から順に最初に当てはまったもので決める (2026-12-29 に決めた):
+ * 1. 制限速度が 65km/h を超える道 (70 以上) → 押してよい
+ * 2. 制限速度が 65km/h 以下と書いてある道 → アウト
+ * 3. 書いていない道で、人が押してよいと決めた道 (`free-roads.json`・「誤検知」の線) → 押してよい
+ * 4. 書いていない道で、人が「要記憶」を付けた道 → アウト
+ * 5. どれでもない → 分からない
  *
- * 保存はしない。読むたびに出すので、印を付け外しした・道を足したら、過去の候補にもすぐ効く。
- *
- * 印の付いた 63 回で、別の運行の「要記憶」と照らして決めた (2026-12-29): 100m・半分以上なら当たった候補は
- * 「確認済み」と「要記憶」だけで、誤検知は 0。200m に広げると誤検知が混ざる。
+ * 1 点でもアウトならアウト、無くて分からない点があれば人が判断、全部押してよければ数えない。
+ * 保存はしない。読むたびに出すので、印を付け外しすると過去の候補にもすぐ効く。
  */
 import { GENERAL_ROAD_WARN_KMH, isOnHighway, type HighwayIndex, type WayTrack, type WayUse } from "./net780-analysis";
+import type { PointLimit } from "./net780-limits";
 
+/** 印の付いた線からこの距離 (m) 以内なら同じ道とみなす。200m に広げると別の道が混ざった。 */
 const SAME_ROAD_M = 100;
-const SAME_ROAD_RATIO = 0.5;
 /** GPS は約 1 分に 1 点。これより空いた 2 点の間は、どこを走ったか分からないので道とみなさない。 */
 const MAX_GAP_SECS = 150;
 const M_PER_DEG = 111_320;
@@ -30,41 +33,62 @@ function distance([, lat, lon]: Point, a: Point, b: Point): number {
   return Math.hypot(ax + t * dx, ay + t * dy);
 }
 
-/** 65km/h を超えた点の半分以上が、覚えた道のどれかの上にあるか。 */
-export function onRememberedRoad(points: Point[], roads: Point[][]): boolean {
-  const over = points.filter((p) => p[3] > GENERAL_ROAD_WARN_KMH);
-  const near = over.filter((p) =>
-    roads.some((road) =>
-      road.some((a, i) => {
-        const next = road[i + 1];
-        // 次の点が遠い (か無い) ときは、その点の周りだけを見る
-        return distance(p, a, next && next[0] - a[0] <= MAX_GAP_SECS ? next : a) <= SAME_ROAD_M;
-      }),
-    ),
+/** 線のどれかの上にあるか。 */
+export function onRoads(p: Point, roads: Point[][]): boolean {
+  return roads.some((road) =>
+    road.some((a, i) => {
+      const next = road[i + 1];
+      // 次の点が遠い (か無い) ときは、その点の周りだけを見る
+      return distance(p, a, next && next[0] - a[0] <= MAX_GAP_SECS ? next : a) <= SAME_ROAD_M;
+    }),
   );
-  return over.length > 0 && near.length >= over.length * SAME_ROAD_RATIO;
 }
 
-/** 線が一度でも専用道に乗っているか (乗っていれば、今の道路データなら候補にならない)。 */
-export function touchesHighway(points: Point[], index: HighwayIndex): boolean {
-  return points.some(([, lat, lon]) => isOnHighway(index, lat, lon));
+/** 人が決めた道。`own` = その印を付けた運行 (自分の印で自分を決めないため)。 */
+export interface JudgedRoads {
+  /** 押してよいと決めて、道の全部を足したもの */
+  free: HighwayIndex;
+  falsePositive: Array<{ operationNo: string; points: Point[] }>;
+  remember: Array<{ operationNo: string; points: Point[] }>;
+}
+export type WayJudge = "out" | "ok" | "unknown";
+
+/** `limits` は `points` と同じ並び。 */
+export function judgeTrack(points: Point[], limits: PointLimit[], roads: JudgedRoads, operationNo: string): { judge: WayJudge; unknownRoads: string[] } {
+  const others = (list: JudgedRoads["remember"]) => list.filter((r) => r.operationNo !== operationNo).map((r) => r.points);
+  const falsePositive = others(roads.falsePositive);
+  const remember = others(roads.remember);
+  const of = (i: number): WayJudge => {
+    const p = points[i];
+    const kmh = limits[i]?.[0] ?? 0;
+    if (kmh) return kmh > GENERAL_ROAD_WARN_KMH ? "ok" : "out";
+    if (isOnHighway(roads.free, p[1], p[2]) || onRoads(p, falsePositive)) return "ok";
+    return onRoads(p, remember) ? "out" : "unknown";
+  };
+  const unknown = new Set<string>();
+  let out = false;
+  points.forEach((p, i) => {
+    // 点の速度は「前の点からここまでの最高」なので、前の点が押してよい道なら、超えたのはその道の上
+    if (p[3] <= GENERAL_ROAD_WARN_KMH || (i > 0 && of(i - 1) === "ok")) return;
+    const judge = of(i);
+    if (judge === "out") out = true;
+    if (judge === "unknown") unknown.add(limits[i]?.[1] ?? "");
+  });
+  return { judge: out ? "out" : unknown.size ? "unknown" : "ok", unknownRoads: [...unknown].filter(Boolean) };
 }
 
-/**
- * 候補に `on_road` (今の道路データに載っている道か) と `auto` (人の印が無いときの区分) を足す。
- * `roads` は別の運行の「要記憶」の線 (自分の印で自分を決めない)。
- */
+/** 候補に `judge` と、制限速度が分からなかった道の名前を足す。線か制限速度がまだ無い候補には足さない。 */
 export function markWays<W extends Pick<WayUse, "button" | "start" | "verdict">>(
   ways: W[],
   tracks: WayTrack[],
-  onRoad: (points: Point[]) => boolean,
-  roads: Array<{ points: Point[] }>,
-): Array<W & { on_road?: boolean; auto?: "false_positive" | "confirmed" | null }> {
+  limits: PointLimit[][] | null,
+  roads: JudgedRoads,
+  operationNo: string,
+): Array<W & { judge?: WayJudge; unknown_roads?: string[] }> {
   return ways.map((w) => {
-    const track = tracks.find((t) => t.button === w.button && t.start === w.start);
-    if (w.verdict !== "candidate" || !track) return w;
-    const on_road = onRoad(track.points);
-    const remembered = onRememberedRoad(track.points, roads.map((r) => r.points));
-    return { ...w, on_road, auto: on_road ? "false_positive" : remembered ? "confirmed" : null };
+    const i = tracks.findIndex((t) => t.button === w.button && t.start === w.start);
+    if (w.verdict !== "candidate" || i < 0 || !limits) return w;
+    const { judge, unknownRoads } = judgeTrack(tracks[i].points, limits[i], roads, operationNo);
+    return { ...w, judge, unknown_roads: unknownRoads };
   });
 }

@@ -21,10 +21,10 @@ interface WayUse {
   off_route_over_secs: number
   lat: number | null
   lon: number | null
-  /** 今の道路データに載っている道か (判定の後で足した道なら true) */
-  on_road?: boolean
-  /** 人の印が無いときの区分。足した道 = 誤検知、「要記憶」と同じ道 = 確認済み (relay `net780-remember.ts`) */
-  auto?: 'false_positive' | 'confirmed' | null
+  /** 制限速度と、人が印を付けた道からの判定 (relay `net780-remember.ts`)。無い = まだ引いていない */
+  judge?: 'out' | 'ok' | 'unknown'
+  /** 制限速度が分からなかった道の名前 */
+  unknown_roads?: string[]
 }
 interface WayOperation {
   operation_no: string
@@ -80,14 +80,26 @@ const tab = ref<(typeof TABS)[number]['key']>('open')
 /** 北海道 (青森の下北半島は除く。relay の `net780-review.ts` の `inHokkaido` と同じ)。一般道でも 65km/h を超えて流れるので、印が無くても「無視」に入れる。 */
 const inHokkaido = ({ lat, lon }: WayUse) => lat !== null && lon !== null && (lat > 41.56 || (lat > 41.35 && lon < 140.8))
 /** 今の区分。人が付けた印が先 */
-const statusOf = ({ way, review }: Candidate): (typeof TABS)[number]['key'] => review?.status ?? way.auto ?? (inHokkaido(way) ? 'ignore' : 'open')
+const statusOf = ({ way, review }: Candidate): (typeof TABS)[number]['key'] => review?.status ?? (inHokkaido(way) ? 'ignore' : way.judge === 'out' ? 'confirmed' : way.judge === 'ok' ? 'false_positive' : 'open')
 /** 印が無いのに未確認でない理由 */
 function autoReason({ way, review }: Pick<Candidate, 'way' | 'review'>): string {
   if (review) return ''
-  if (way.auto === 'confirmed') return '「要記憶」と同じ道のため自動'
-  if (way.auto === 'false_positive') return '道路データに足した道のため自動'
-  return inHokkaido(way) ? '北海道のため自動' : ''
+  if (inHokkaido(way)) return '北海道のため自動'
+  if (way.judge === 'out') return '制限 65km/h 以下の道か「要記憶」の道で超えたため自動'
+  if (way.judge === 'ok') return '押してよい道だけで超えたため自動'
+  return way.unknown_roads?.length ? `制限速度の分からない道: ${way.unknown_roads.join('・')}` : ''
 }
+/** 確認済みと要記憶。どちらも「検知は正しい」の印 */
+const outs = computed(() => candidates.value.filter(c => ['confirmed', 'remember'].includes(statusOf(c))))
+/** 乗務員ごとのアウトの回数 (多い順) */
+const outsByDriver = computed(() => {
+  const count = new Map<string, number>()
+  for (const { op } of outs.value) {
+    const name = driverLabel(op.driver_cds)
+    count.set(name, (count.get(name) ?? 0) + 1)
+  }
+  return [...count].sort((a, b) => b[1] - a[1])
+})
 const inTab = (key: string) => candidates.value.filter(c => statusOf(c) === key)
 const shown = computed(() => inTab(tab.value))
 
@@ -105,7 +117,7 @@ async function saveReview(c: Candidate, status: ReviewStatus | null, note: strin
       method: 'PUT', headers: viewerHeaders(), body: { ...target, status, note },
     })
     const rest = data.value!.reviews.filter(r => r !== c.review)
-    if (status === 'remember' || c.review?.status === 'remember') roadsChanged = true
+    if ([status, c.review?.status].some(s => s === 'remember' || s === 'false_positive')) roadsChanged = true
     data.value!.reviews = review ? [...rest, review] : rest
     return true
   }
@@ -118,7 +130,7 @@ async function saveReview(c: Candidate, status: ReviewStatus | null, note: strin
   }
 }
 
-/** 「要記憶」を付け外しすると、ほかの候補の自動の区分も変わる。操作の邪魔をしないよう、モーダルを閉じてから読み直す。 */
+/** 「要記憶」「誤検知」を付け外しすると、ほかの候補の自動の区分も変わる。操作の邪魔をしないよう、モーダルを閉じてから読み直す。 */
 let roadsChanged = false
 async function refreshAuto() {
   if (!roadsChanged || at.value >= 0 || savingKey.value !== null || !data.value) return
@@ -238,7 +250,7 @@ const remembered = computed(() => (data.value?.remembered ?? []).map(r => ({
   text: `要記憶: ${r.start} ${driverLabel(r.driver_cds)}「${r.button}」 ${r.note}`,
   paths: trackPaths(r.points),
 })))
-const detected = computed(() => candidates.value.filter(c => !c.review && c.way.auto === 'confirmed').map(({ op, way }) => ({
+const detected = computed(() => candidates.value.filter(c => !c.review && statusOf(c) === 'confirmed').map(({ op, way }) => ({
   lat: way.lat!, lng: way.lon!, text: `自動検知: ${way.start} ${driverLabel(op.driver_cds)}「${way.button}」 最高 ${Math.round(way.max_kmh)} km/h`,
 })))
 /** 経路の下に敷く道。見ている操作そのものの線は除く (自分が覚えた道に重なるのは当たり前なので) */
@@ -313,8 +325,9 @@ onMounted(() => {
     </h1>
     <p class="text-sm text-gray-500 dark:text-gray-400 mb-4">
       「専用」「高速」を押してから切るまで一度も自動車専用道に乗らず、65km/h (一般道の警告の設定値) を 5 秒以上超えた操作の一覧です。
-      手前で押した・降りた後に切り忘れた操作は出ません。
-      終わった運行を 6 時間ごとに調べて足しています。北海道で押した操作は「無視」に、「要記憶」を付けた道と同じ道の操作は「確認済み」に、はじめから入ります。
+      手前で押した・降りた後に切り忘れた操作は出ません。終わった運行を 6 時間ごとに調べて足しています。
+      制限 65km/h 以下の道で超えたら自動で「確認済み」(アウト)、制限 70km/h 以上の道だけなら自動で「誤検知」に入ります。
+      制限速度の分からない道は「未確認」に出ます。「要記憶」(一般道) か「誤検知」(押してよい道) を付けると、次から同じ道は自動で決まります。北海道は「無視」です。
     </p>
 
     <div class="flex items-end gap-3 mb-4">
@@ -348,9 +361,17 @@ onMounted(() => {
     <template v-if="data">
       <p class="text-sm mb-3" data-test="summary">
         調べた運行 {{ analyzed }} 件 ・ 確認候補 {{ candidates.length }} 回
+        ・ <span class="font-bold text-red-600 dark:text-red-400" data-test="outs">アウト {{ outs.length }} 回</span>
         <span v-if="waiting">・ これから調べる運行 {{ waiting }} 件</span>
         <span v-if="failed.length" class="text-amber-600 dark:text-amber-400">・ 生データを取れていない運行 {{ failed.length }} 件</span>
       </p>
+
+      <details v-if="outsByDriver.length" class="mb-3 text-sm" data-test="outs-by-driver">
+        <summary class="cursor-pointer">乗務員ごとのアウト (確認済み + 要記憶)</summary>
+        <ul class="mt-2 flex flex-wrap gap-x-6 gap-y-1">
+          <li v-for="[name, count] in outsByDriver" :key="name">{{ name }} <b>{{ count }} 回</b></li>
+        </ul>
+      </details>
 
       <div class="flex flex-wrap items-center gap-2 mb-3">
         <UButton
@@ -367,9 +388,6 @@ onMounted(() => {
           記憶済みの道を地図で見る
         </UButton>
       </div>
-      <p v-if="tab === 'false_positive'" class="text-sm text-gray-500 mb-3" data-test="to-add">
-        道路データに足す前 {{ shown.filter(c => !c.way.on_road).length }} 回 ・ 取り込み済み {{ shown.filter(c => c.way.on_road).length }} 回
-      </p>
       <p v-if="saveError" class="text-sm text-red-600 dark:text-red-400 mb-3" data-test="save-error">
         {{ saveError }}
       </p>
@@ -436,7 +454,6 @@ onMounted(() => {
                 <p v-if="review" class="text-xs text-gray-500 whitespace-normal" data-test="review">
                   {{ review.note }}
                   ({{ review.reviewed_by ?? '不明' }} {{ new Date(review.reviewed_at).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }) }})
-                  <span v-if="review.status === 'false_positive'">{{ way.on_road ? '取り込み済み' : '道路データに足す前' }}</span>
                 </p>
                 <p v-else-if="autoReason({ way, review })" class="text-xs text-gray-500" data-test="auto">
                   {{ autoReason({ way, review }) }}
@@ -460,8 +477,8 @@ onMounted(() => {
       </details>
 
       <p class="mt-6 text-xs text-gray-500">
-        標識で制限速度が 60km/h より高い一般道や、{{ data.highway_year + 1 }} 年以降に開通した専用道も候補に出ます。場所を地図で確かめてください。
-        出典: 国土数値情報 (高速道路時系列データ {{ data.highway_year }} 年) (国土交通省)、© OpenStreetMap contributors (ODbL) を加工して作成
+        {{ data.highway_year + 1 }} 年以降に開通した専用道は候補に出ることがあります。場所を地図で確かめてください。
+        出典: 国土数値情報 (高速道路時系列データ {{ data.highway_year }} 年) (国土交通省)、© OpenStreetMap contributors (ODbL)、「交通規制情報」(公益財団法人日本道路交通情報センター) を加工して作成
       </p>
     </template>
 

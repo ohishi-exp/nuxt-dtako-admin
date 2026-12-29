@@ -202,7 +202,9 @@ import {
 } from "./net780-watch";
 import highways from "./highways.json";
 import { net780Edits, pickOperationEvents } from "./net780-edits";
-import { markWays, touchesHighway } from "./net780-remember";
+import freeRoads from "./free-roads.json";
+import { type LimitRoad, matchLimits, type PointLimit, tileOf } from "./net780-limits";
+import { judgeTrack, type JudgedRoads, markWays } from "./net780-remember";
 import { parseNet780Review, type Net780Review } from "./net780-review";
 import {
   annotateFoldStaleness,
@@ -3382,6 +3384,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       )
       .all<Net780PendingRow>();
 
+    await this.fillNet780Limits(db, account.comp_id); // 道路データが新しくなった分 (道路の索引を作る前に、メモリを空けて済ませる)
     const index = buildHighwayIndex(highways);
     const jobState = this.makeTheearthLoginJobState();
     let tried = 0;
@@ -3402,6 +3405,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
         await this.saveNet780Analysis(db, op.operation_no, null, describeUnknownError(err).slice(0, 300));
       }
     }
+    if (tried > failed) await this.fillNet780Limits(db, account.comp_id);
     console.log(
       JSON.stringify({
         net780_watch: "done",
@@ -3462,6 +3466,54 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     return results.length;
   }
 
+  /**
+   * 候補の線の各点の制限速度を、R2 の道路データから引いて D1 に入れる (まだの行と、前の版で引いた行)。
+   * 道路データが無い・読めないときは何もしない (候補は「分からない」のまま人が見る)。タイルは 1 枚ずつ読んで捨てる。
+   */
+  private async fillNet780Limits(db: D1Database, compId: string): Promise<void> {
+    try {
+      const index = await this.env.DTAKO_R2?.get("road-limits/index.json");
+      if (!index) return;
+      const { version } = (await index.json()) as { version: string };
+      const { results } = await db
+        .prepare(
+          `SELECT operation_no, tracks FROM net780_analyses
+            WHERE comp_id = ? AND tracks IS NOT NULL AND (limits_version IS NULL OR limits_version <> ?)`,
+        )
+        .bind(compId, version)
+        .all<{ operation_no: string; tracks: string }>();
+      const rows = results.map((r) => {
+        const tracks = JSON.parse(r.tracks) as WayTrack[];
+        return { operationNo: r.operation_no, tracks, limits: tracks.map((t) => t.points.map((): PointLimit => null)) };
+      });
+      const byTile = new Map<string, Array<{ point: WayTrack["points"][number]; set: (v: PointLimit) => void }>>();
+      for (const { tracks, limits } of rows) {
+        tracks.forEach((t, i) =>
+          t.points.forEach((point, j) => {
+            const list = byTile.get(tileOf(point)) ?? [];
+            list.push({ point, set: (v) => void (limits[i][j] = v) });
+            byTile.set(tileOf(point), list);
+          }),
+        );
+      }
+      for (const [tile, list] of byTile) {
+        const obj = await this.env.DTAKO_R2!.get(`road-limits/${tile}.json`);
+        if (!obj) continue; // 海の上など、幹線の無い所
+        const { roads } = (await obj.json()) as { roads: LimitRoad[] };
+        matchLimits(list.map((p) => p.point), roads).forEach((v, i) => list[i].set(v));
+      }
+      for (const { operationNo, limits } of rows) {
+        await db
+          .prepare("UPDATE net780_analyses SET limits = ?, limits_version = ? WHERE operation_no = ?")
+          .bind(JSON.stringify(limits), version, operationNo)
+          .run();
+      }
+      if (rows.length) console.log(JSON.stringify({ net780_limits: "done", version, operations: rows.length, tiles: byTile.size }));
+    } catch (err) {
+      console.error(JSON.stringify({ net780_limits: "error", error: describeUnknownError(err) }));
+    }
+  }
+
   /** 見つけた運行を「まだ取っていない」として覚える。もう覚えている運行には触らない。 */
   private async rememberNet780Operations(db: D1Database, compId: string, ops: Net780WatchOperation[]): Promise<void> {
     for (const op of ops) {
@@ -3501,11 +3553,11 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     if (!db) return dvrJsonError(503, "DTAKO_DB の binding がありません");
     const { results } = await db
       .prepare(
-        `SELECT operation_no, driver_cds, started_at, ended_at, ways, tracks, error FROM net780_analyses
+        `SELECT operation_no, driver_cds, started_at, ended_at, ways, tracks, limits, error FROM net780_analyses
           WHERE comp_id = ? AND started_at >= ? AND started_at < ? ORDER BY started_at DESC`,
       )
       .bind(record.compId, `${month}-01`, `${month}-32`)
-      .all<{ operation_no: string; driver_cds: string; started_at: string; ended_at: string; ways: string | null; tracks: string | null; error: string | null }>();
+      .all<{ operation_no: string; driver_cds: string; started_at: string; ended_at: string; ways: string | null; tracks: string | null; limits: string | null; error: string | null }>();
     const { results: reviews } = await db
       .prepare(
         `SELECT operation_no, button, start, status, note, reviewed_by, reviewed_at FROM net780_way_reviews
@@ -3514,19 +3566,18 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       )
       .bind(record.compId, record.compId, `${month}-01`, `${month}-32`)
       .all();
-    const roads = await this.reviewedTracks(record.compId, "remember");
-    const index = buildHighwayIndex(highways);
-    const onRoad = (points: WayTrack["points"]) => touchesHighway(points, index);
+    const remember = await this.reviewedTracks(record.compId, "remember");
+    const roads: JudgedRoads = { free: buildHighwayIndex(freeRoads), remember, falsePositive: await this.reviewedTracks(record.compId, "false_positive") };
     return Response.json({
       month,
       highway_year: highways.year,
       reviews,
       // 「要記憶」の道 (全部の月)。画面が地図に重ねる
-      remembered: roads.map(({ operationNo: _, driver_cds, ...road }) => ({ ...road, driver_cds: JSON.parse(driver_cds) })),
-      operations: results.map(({ tracks, ...r }) => ({
+      remembered: remember.map(({ operationNo: _, limits: _limits, driver_cds, ...road }) => ({ ...road, driver_cds: JSON.parse(driver_cds) })),
+      operations: results.map(({ tracks, limits, ...r }) => ({
         ...r,
         driver_cds: JSON.parse(r.driver_cds),
-        ways: r.ways && markWays(JSON.parse(r.ways), JSON.parse(tracks ?? "[]"), onRoad, roads.filter((road) => road.operationNo !== r.operation_no)),
+        ways: r.ways && markWays(JSON.parse(r.ways), JSON.parse(tracks ?? "[]"), limits && JSON.parse(limits), roads, r.operation_no),
       })),
     });
   }
@@ -3535,27 +3586,36 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
   private async reviewedTracks(compId: string, status: Net780Review["status"]) {
     const { results } = await this.env
       .DTAKO_DB!.prepare(
-        `SELECT r.operation_no, r.button, r.start, r.note, a.driver_cds, a.tracks FROM net780_way_reviews r
+        `SELECT r.operation_no, r.button, r.start, r.note, a.driver_cds, a.tracks, a.limits FROM net780_way_reviews r
            JOIN net780_analyses a ON a.comp_id = r.comp_id AND a.operation_no = r.operation_no
           WHERE r.comp_id = ? AND r.status = ? AND a.tracks IS NOT NULL ORDER BY r.start`,
       )
       .bind(compId, status)
-      .all<{ operation_no: string; button: string; start: string; note: string; driver_cds: string; tracks: string }>();
-    return results.flatMap(({ tracks, ...r }) => {
-      const track = (JSON.parse(tracks) as WayTrack[]).find((t) => t.button === r.button && t.start === r.start);
-      return track ? [{ ...r, operationNo: r.operation_no, points: track.points }] : [];
+      .all<{ operation_no: string; button: string; start: string; note: string; driver_cds: string; tracks: string; limits: string | null }>();
+    return results.flatMap(({ tracks, limits, ...r }) => {
+      const all = JSON.parse(tracks) as WayTrack[];
+      const i = all.findIndex((t) => t.button === r.button && t.start === r.start);
+      if (i < 0) return [];
+      return [{ ...r, operationNo: r.operation_no, points: all[i].points, limits: limits ? (JSON.parse(limits) as PointLimit[][])[i] : [] }];
     });
   }
 
-  /** 誤検知のうち、道路データにまだ足していない道 (線つき) と、もう足した件数。足す作業 (`scripts/highways/`) の材料。 */
+  /** 誤検知のうち、制限速度が分からず、道の全部をまだ足していないもの (線つき)。足す作業 (`scripts/highways/extra.mjs`) の材料。 */
   private async handleNet780WaysToAdd(record: TheearthSessionRecord): Promise<Response> {
     if (!this.env.DTAKO_DB) return dvrJsonError(503, "DTAKO_DB の binding がありません");
-    const index = buildHighwayIndex(highways);
     const all = await this.reviewedTracks(record.compId, "false_positive");
-    const pending = all.filter((t) => !touchesHighway(t.points, index));
+    const roads = { free: buildHighwayIndex(freeRoads), falsePositive: [], remember: [] };
+    const pending = all.flatMap((t) => {
+      const { judge, unknownRoads } = judgeTrack(t.points, t.limits, roads, t.operationNo);
+      return judge === "unknown" ? [{ ...t, unknownRoads }] : [];
+    });
     return Response.json({
       added: all.length - pending.length,
-      pending: pending.map(({ operationNo: _, driver_cds, ...t }) => ({ ...t, driver_cds: JSON.parse(driver_cds) })),
+      pending: pending.map(({ operationNo: _, limits: _limits, driver_cds, unknownRoads, ...t }) => ({
+        ...t,
+        driver_cds: JSON.parse(driver_cds),
+        unknown_roads: unknownRoads,
+      })),
     });
   }
 

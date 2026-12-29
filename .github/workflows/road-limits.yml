@@ -1,0 +1,44 @@
+name: road-limits
+
+# 全国の幹線道路と制限速度を作り直して R2 (dtako-uploads/road-limits/) に置く。
+# 使うのは dtako-scraper-relay の「専用・高速ボタンの確認」の判定 (src/net780-limits.ts)。
+# relay の配信は要らない (次の定期の回が index.json の版の違いを見て、過去の候補も引き直す)。
+on:
+  schedule:
+    - cron: '0 18 * * 0' # 月曜 03:00 JST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: road-limits
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'osmium==4.*'
+      - name: 作る
+        run: JOBS=2 python scripts/road-limits/build.py "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: R2 に置く (index.json は最後。途中で落ちても、relay は前の版のまま動く)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 24b45709d060d957340180e995f0d373
+        run: |
+          set -euo pipefail
+          npm install --no-save --prefix "$RUNNER_TEMP/w" wrangler@4.67.0 >/dev/null
+          cd "$RUNNER_TEMP/out"
+          put() { "$RUNNER_TEMP/w/node_modules/.bin/wrangler" r2 object put "dtako-uploads/road-limits/$1" --file "$1" --content-type application/json --remote >/dev/null; }
+          export -f put
+          ls | grep -v '^index.json$' | xargs -P 6 -I{} bash -c 'set -e; for i in 1 2 3; do put "$1" && exit 0; sleep 5; done; echo "::error::$1 を置けませんでした"; exit 1' _ {}
+          put index.json
+          cat index.json
