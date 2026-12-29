@@ -17,9 +17,9 @@ const way = (verdict: string, over: number) => ({
 })
 const op = { operation_no: '2601050500000000000101', started_at: '2026-01-05 05:00:00', error: null }
 
-async function open(fetch: () => Promise<unknown>) {
+async function open(fetch: (url?: string, opts?: { body?: unknown }) => Promise<unknown>) {
   vi.stubGlobal('$fetch', vi.fn(fetch))
-  const w = mount(WayButtonsPage, { global: { stubs: { ...NUXT_UI_PAGE_STUBS, UInput: true, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } } })
+  const w = mount(WayButtonsPage, { global: { stubs: { ...NUXT_UI_PAGE_STUBS, UInput: { props: ['modelValue', 'type'], emits: ['update:modelValue'], template: '<input :type="type" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)">' }, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } } })
   await flushPromises()
   return w
 }
@@ -46,6 +46,27 @@ describe('/way-buttons', () => {
     ])
     expect(w.find('details').text()).toContain('13: 一覧にありません')
     expect(w.text()).toContain('2026 年以降に開通した専用道')
+  })
+
+  it('「今すぐ調べる」は選んだ日だけを渡して始め、断られたら理由を出す', async () => {
+    const calls: [string, unknown][] = []
+    let refuse = false
+    const w = await open(async (url?: string, opts?: { body?: unknown }) => {
+      calls.push([url!, opts?.body])
+      if (refuse) throw new Error('いま調べている最中です')
+      return { month: '2026-01', highway_year: 2025, operations: [] }
+    })
+    await w.find('[data-test="run"]').trigger('click')
+    await flushPromises()
+    expect(calls.at(-1)).toEqual(['/restraint-api/net780-ways/run', { date: undefined }])
+    expect(w.find('[data-test="run-message"]').text()).toContain('調べ始めました')
+
+    await w.find('input[type="date"]').setValue('2026-01-17')
+    refuse = true
+    await w.find('[data-test="run"]').trigger('click')
+    await flushPromises()
+    expect(calls.at(-1)).toEqual(['/restraint-api/net780-ways/run', { date: '2026-01-17' }])
+    expect(w.find('[data-test="run-message"]').text()).toBe('いま調べている最中です')
   })
 
   it('読めなければ理由を出し、0 件とは出さない', async () => {

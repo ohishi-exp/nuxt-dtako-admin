@@ -36,6 +36,10 @@ const month = ref(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2,
 const loading = ref(false)
 const loadError = ref<string | null>(null)
 const data = ref<WaysResponse | null>(null)
+/** 「今すぐ調べる」の日。空 = 定期実行と同じ範囲 */
+const runDate = ref('')
+const running = ref(false)
+const runMessage = ref<{ ok: boolean, text: string } | null>(null)
 const driverNames = ref(new Map<string, string>())
 
 const candidates = computed(() => (data.value?.operations ?? []).flatMap(op =>
@@ -54,23 +58,38 @@ function duration(secs: number): string {
   return s < 60 ? `${s}秒` : `${Math.floor(s / 60)}分${s % 60}秒`
 }
 
-async function load() {
-  const token = currentAccessToken()
-  if (!token) {
-    loadError.value = 'ログインの情報がありません。ページを読み込み直してください'
-    return
+function viewerHeaders(): Record<string, string> {
+  return {
+    'X-Theearth-Comp-Id': ONPREM_DTAKO_COMP_ID,
+    'X-Theearth-User-B64': b64urlUtf8('viewer'),
+    'Authorization': `Bearer ${currentAccessToken() ?? ''}`,
   }
+}
+
+/** 始めるだけ。1 運行に十数秒かかるので終わりは待たず、結果は「表示」で読む。 */
+async function run() {
+  running.value = true
+  runMessage.value = null
+  try {
+    await $fetch('/restraint-api/net780-ways/run', { method: 'POST', headers: viewerHeaders(), body: { date: runDate.value || undefined } })
+    runMessage.value = { ok: true, text: '調べ始めました。終わった運行から一覧に入ります。少し待ってから「表示」を押してください' }
+  }
+  catch (e) {
+    runMessage.value = { ok: false, text: describeCaughtError(e, 'もう一度押してください') }
+  }
+  finally {
+    running.value = false
+  }
+}
+
+async function load() {
   loading.value = true
   loadError.value = null
   data.value = null
   try {
     data.value = await $fetch<WaysResponse>('/restraint-api/net780-ways', {
       query: { month: month.value },
-      headers: {
-        'X-Theearth-Comp-Id': ONPREM_DTAKO_COMP_ID,
-        'X-Theearth-User-B64': b64urlUtf8('viewer'),
-        'Authorization': `Bearer ${token}`,
-      },
+      headers: viewerHeaders(),
     })
   }
   catch (e) {
@@ -107,6 +126,20 @@ onMounted(() => {
         表示
       </UButton>
     </div>
+
+    <div class="flex flex-wrap items-end gap-3 mb-4">
+      <div>
+        <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">調べる日 (帰庫した日。空なら最近の未調査ぶん)</label>
+        <UInput v-model="runDate" type="date" :disabled="running" />
+      </div>
+      <UButton icon="i-lucide-play" variant="outline" :loading="running" data-test="run" @click="run">
+        今すぐ調べる
+      </UButton>
+      <span class="text-xs text-gray-500 pb-2">theearth にログインするので、使用中の人が切断されることがあります</span>
+    </div>
+    <p v-if="runMessage" class="text-sm mb-4" :class="runMessage.ok ? 'text-gray-600 dark:text-gray-300' : 'text-red-600 dark:text-red-400'" data-test="run-message">
+      {{ runMessage.text }}
+    </p>
 
     <p v-if="loadError" class="text-sm text-red-600 dark:text-red-400" data-test="error">
       {{ loadError }}

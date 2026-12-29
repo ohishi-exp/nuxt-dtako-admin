@@ -205,8 +205,31 @@ describe("POST /cron/net780-watch", () => {
     expect(rows().find((r) => r.operation_no === op(3))!.ways).not.toBeNull();
   });
 
-  it("知らない会社は 400", async () => {
-    expect((await setup({}).call({ comp_id: "9" })).status).toBe(400);
+  it("日を選ぶと、その日に帰庫した運行だけを、回数を使い切ったものも含めて調べる", async () => {
+    const zips: Record<string, ArrayBuffer> = {};
+    const { call, read, rows } = setup(zips);
+    for (let i = 0; i < 5; i++) await call();
+    vi.mocked(downloadNet780Zip).mockClear();
+    read.mockClear();
+    zips[op(1)] = zip(1);
+    expect((await call({ comp_id: COMP, date: "2026-01-17" })).status).toBe(202);
+    expect(read.mock.calls.map((c) => c[0])).toEqual(["/api/kintai/reading-dates?date=2026-01-17"]);
+    expect(downloads()).toEqual([op(1)]);
+    expect(rows().at(-1)).toMatchObject({ operation_no: op(1), attempts: 6, error: null });
+  });
+
+  it("走っている間は重ねて始めない (409)。終わればまた始められる", async () => {
+    const { call } = setup({});
+    const [first, second] = await Promise.all([call(), call()]);
+    expect([first.status, second.status]).toEqual([202, 409]);
+    expect((await call()).status).toBe(202);
+  });
+
+  it("知らない会社・暦にない日・先の日は 400", async () => {
+    const { call } = setup({});
+    for (const body of [{ comp_id: "9" }, { comp_id: COMP, date: "2026-02-30" }, { comp_id: COMP, date: "2026-01-21" }]) {
+      expect((await call(body)).status).toBe(400);
+    }
   });
 });
 
