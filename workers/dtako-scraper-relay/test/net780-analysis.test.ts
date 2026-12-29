@@ -85,6 +85,20 @@ describe("analyzeNet780", () => {
     expect(w.lat).toBeCloseTo(OFF, 5);
   });
 
+  it("候補の線だけを、点ごとに前の点からの最高速度をつけて残す", () => {
+    const { tracks } = analyzeNet780(
+      {
+        evd: evd([100, 0x17], [220, 0x27], [300, 0x16], [420, 0x26]),
+        gpd: gpd([...track(40, 220, OFF), ...track(300, 420, ON)]),
+        spd: spd([90, 20, 62], [170, 10, 80], [300, 60, 90]),
+      },
+      INDEX,
+    );
+    expect(tracks).toEqual([
+      { button: "専用", start: "2026-01-05 09:01:40", points: [[0, OFF, 139.011, 62], [60, OFF, 139.012, 62], [120, OFF, 139.013, 80]] },
+    ]);
+  });
+
   it("5 秒に満たない超過と、ちょうど 65km/h は候補にしない", () => {
     const files = { evd: evd([100, 0x17], [220, 0x27]), gpd: gpd(track(100, 220, OFF)) };
     expect(one({ ...files, spd: spd([110, 4, 70]) })).toMatchObject({ verdict: "record", off_route_over_secs: 4 });
@@ -130,7 +144,7 @@ describe("analyzeNet780", () => {
   });
 
   it("イベントが 1 件も無ければ空、値の無い速度のサンプルは数えない", () => {
-    expect(analyzeNet780({ evd: evd(), gpd: gpd([]), spd: spd() }, INDEX)).toEqual({ ways: [], origin: [] });
+    expect(analyzeNet780({ evd: evd(), gpd: gpd([]), spd: spd() }, INDEX)).toEqual({ ways: [], origin: [], tracks: [] });
     const s = new Uint8Array([...spd([100, 2, 70]), 0xff, 0x7f]);
     expect(one({ evd: evd([100, 0x17], [220, 0x27]), gpd: gpd(track(100, 220, OFF)), spd: s }).off_route_over_secs).toBe(2.5);
   });

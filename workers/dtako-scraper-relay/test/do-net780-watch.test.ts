@@ -35,7 +35,7 @@ vi.mock("../src/net780-analysis", async (orig) => ({
     if (zip.byteLength === 9) throw new Error("壊れた zip");
     return {};
   }),
-  analyzeNet780: vi.fn(() => ({ ways: [{ button: "専用" }], origin: [["運転", "a", "b"]] })),
+  analyzeNet780: vi.fn(() => ({ ways: [{ button: "専用" }], origin: [["運転", "a", "b"]], tracks: [] })),
 }));
 
 import { DtakoScraperRelayDO } from "../src/dtako-scraper-relay-do";
@@ -174,6 +174,22 @@ describe("POST /cron/net780-watch", () => {
     expect(downloads()).toEqual([op(3), op(2), op(1), op(2), op(1)]);
     for (let i = 0; i < 5; i++) await call();
     expect(rows().map((r) => [r.operation_no, r.attempts, r.ways !== null])).toEqual([[op(3), 1, true], [op(2), 2, true], [op(1), 5, false]]);
+  });
+
+  it("線がまだ無い判定済みの運行も、新しい運行の後に入れ直す。その間も失敗しても、済んだ判定は消えない", async () => {
+    const zips: Record<string, ArrayBuffer> = { [op(3)]: zip(3) };
+    const { call, rows, db, bucket } = setup(zips);
+    await call();
+    db.exec("UPDATE net780_analyses SET tracks = NULL");
+    bucket.clear();
+    delete zips[op(3)];
+    vi.mocked(downloadNet780Zip).mockClear();
+    await call();
+    expect(downloads()).toEqual([op(2), op(1), op(3)]);
+    expect(rows()[0]).toMatchObject({ operation_no: op(3), ways: '[{"button":"専用"}]', tracks: null, attempts: 2 });
+    zips[op(3)] = zip(3);
+    await call();
+    expect(rows()[0]).toMatchObject({ ways: '[{"button":"専用"}]', tracks: "[]", error: null });
   });
 
   it("社内の一覧が読めない日があっても、覚えている残りは進める", async () => {

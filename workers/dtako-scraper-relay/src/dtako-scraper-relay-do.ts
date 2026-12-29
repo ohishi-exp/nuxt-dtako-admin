@@ -188,7 +188,7 @@ import {
 import { pickOnpremUnkoNoFromDayEvents } from "./dtako-day-events-lookup";
 import { pickDayOperationsList } from "./dtako-day-operations-list";
 import { pickOnpremMonthOperations } from "./onprem-month-operations";
-import { analyzeNet780, buildHighwayIndex, net780FilesFromZip } from "./net780-analysis";
+import { analyzeNet780, buildHighwayIndex, net780FilesFromZip, type Net780Analysis } from "./net780-analysis";
 import {
   countByDay,
   jstDaysAgo,
@@ -3361,8 +3361,8 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     const { results: pending } = await db
       .prepare(
         `SELECT operation_no, driver_cds, ended_at FROM net780_analyses
-          WHERE comp_id = ? AND ways IS NULL AND attempts < ? AND ended_at >= ? AND ended_at < ?
-            AND (attempts = 0 OR updated_at < ?) ORDER BY ended_at DESC`,
+          WHERE comp_id = ? AND tracks IS NULL AND attempts < ? AND ended_at >= ? AND ended_at < ?
+            AND (attempts = 0 OR updated_at < ?) ORDER BY ways IS NOT NULL, ended_at DESC`,
       )
       .bind(
         account.comp_id,
@@ -3385,13 +3385,13 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       try {
         const zip = await this.enqueueScrape(() => this.net780ZipFor(account, jobState, op));
         const analysis = analyzeNet780(await net780FilesFromZip(zip), index);
-        await this.saveNet780Analysis(db, op.operation_no, JSON.stringify(analysis.ways), JSON.stringify(analysis.origin), null);
+        await this.saveNet780Analysis(db, op.operation_no, analysis, null);
       } catch (err) {
         // ログインし直しても切れた = この回は何をやっても同じ。運行のせいではないので回数に数えない
         failed++;
         sessionLost = err instanceof VenusSessionExpiredError;
         if (sessionLost) break;
-        await this.saveNet780Analysis(db, op.operation_no, null, null, describeUnknownError(err).slice(0, 300));
+        await this.saveNet780Analysis(db, op.operation_no, null, describeUnknownError(err).slice(0, 300));
       }
     }
     console.log(
@@ -3467,19 +3467,21 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
   }
 
+  /** 失敗 (`analysis` = null) は理由だけを書き、前に済んだ判定は消さない。 */
   private async saveNet780Analysis(
     db: D1Database,
     operationNo: string,
-    ways: string | null,
-    origin: string | null,
+    analysis: Net780Analysis | null,
     error: string | null,
   ): Promise<void> {
+    const { ways, origin, tracks } = analysis ?? {};
+    const json = (v: unknown) => (v ? JSON.stringify(v) : null);
     await db
       .prepare(
-        `UPDATE net780_analyses SET ways = ?, origin = ?, error = ?, attempts = attempts + 1, updated_at = ?
+        `UPDATE net780_analyses SET ways = COALESCE(?, ways), origin = COALESCE(?, origin), tracks = ?, error = ?, attempts = attempts + 1, updated_at = ?
           WHERE operation_no = ?`,
       )
-      .bind(ways, origin, error, new Date().toISOString(), operationNo)
+      .bind(json(ways), json(origin), json(tracks), error, new Date().toISOString(), operationNo)
       .run();
   }
 
