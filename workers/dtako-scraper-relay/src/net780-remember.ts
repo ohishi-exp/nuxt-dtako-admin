@@ -4,7 +4,7 @@
  * 65km/h を超えた点ごとに、上から順に最初に当てはまったもので決める (2026-12-29 に決めた):
  * 1. 制限速度が 65km/h を超える道 (70 以上) → 押してよい
  * 2. 制限速度が 65km/h 以下と書いてある道 → アウト
- * 3. 書いていない道で、人の印が道路データに結合済み (週 1 回) → その印のとおり
+ * 3. 書いていない道で、人の決めた道として道路データに取り込み済み (週 1 回) → その決定のとおり
  * 4. まだ結合していない道で、人が押してよいと決めた道 (`free-roads.json`・「誤検知」の線) → 押してよい
  * 5. まだ結合していない道で、人が「要記憶」を付けた線の上 → アウト
  * 6. どれでもない → 分からない
@@ -55,7 +55,7 @@ export interface JudgedRoads {
 export type WayJudge = "out" | "ok" | "unknown";
 
 /** `limits` は `points` と同じ並び。 */
-export function judgeTrack(points: Point[], limits: PointLimit[], roads: JudgedRoads, operationNo: string): { judge: WayJudge; unknownRoads: string[] } {
+export function judgeTrack(points: Point[], limits: PointLimit[], roads: JudgedRoads, operationNo: string): { judge: WayJudge; unknownRoads: string[]; unknownAt: number[] } {
   const others = (list: JudgedRoads["remember"]) => list.filter((r) => r.operationNo !== operationNo).map((r) => r.points);
   const falsePositive = others(roads.falsePositive);
   const remember = others(roads.remember);
@@ -68,33 +68,35 @@ export function judgeTrack(points: Point[], limits: PointLimit[], roads: JudgedR
     if (isOnHighway(roads.free, p[1], p[2]) || onRoads(p, falsePositive)) return "ok";
     return onRoads(p, remember) ? "out" : "unknown";
   };
-  const unknown = new Set<string>();
+  const unknownAt: number[] = [];
   let out = false;
   points.forEach((p, i) => {
     // 点の速度は「前の点からここまでの最高」なので、前の点が押してよい道なら、超えたのはその道の上
     if (p[3] <= GENERAL_ROAD_WARN_KMH || (i > 0 && of(i - 1) === "ok")) return;
     const judge = of(i);
     if (judge === "out") out = true;
-    if (judge === "unknown") unknown.add(limits[i]?.[1] ?? "");
+    if (judge === "unknown") unknownAt.push(i);
   });
-  return { judge: out ? "out" : unknown.size ? "unknown" : "ok", unknownRoads: [...unknown].filter(Boolean) };
+  const unknownRoads = [...new Set(unknownAt.map((i) => limits[i]?.[1] ?? ""))].filter(Boolean);
+  return { judge: out ? "out" : unknownAt.length ? "unknown" : "ok", unknownRoads, unknownAt };
 }
 
-const NO_ROADS: JudgedRoads = { free: new Map(), falsePositive: [], remember: [] };
+/** 人の印も手で足した道も使わない = 道路データだけでの判定 */
+export const NO_ROADS: JudgedRoads = { free: new Map(), falsePositive: [], remember: [] };
 
-/** 候補に `judge`・道路データだけでの判定 `data_judge` (印が結合されたかが分かる)・制限速度が分からなかった道の名前を足す。線か制限速度がまだ無い候補には足さない。 */
+/** 候補に `judge`・道路データだけでの判定 `data_judge` と、まだ道路データで決まらない道 `data_unknown_roads`・制限速度が分からなかった道の名前を足す。線か制限速度がまだ無い候補には足さない。 */
 export function markWays<W extends Pick<WayUse, "button" | "start" | "verdict">>(
   ways: W[],
   tracks: WayTrack[],
   limits: PointLimit[][] | null,
   roads: JudgedRoads,
   operationNo: string,
-): Array<W & { judge?: WayJudge; data_judge?: WayJudge; unknown_roads?: string[] }> {
+): Array<W & { judge?: WayJudge; data_judge?: WayJudge; data_unknown_roads?: string[]; unknown_roads?: string[] }> {
   return ways.map((w) => {
     const i = tracks.findIndex((t) => t.button === w.button && t.start === w.start);
     if (w.verdict !== "candidate" || i < 0 || !limits) return w;
     const { judge, unknownRoads } = judgeTrack(tracks[i].points, limits[i], roads, operationNo);
-    const { judge: data_judge } = judgeTrack(tracks[i].points, limits[i], NO_ROADS, operationNo);
-    return { ...w, judge, data_judge, unknown_roads: unknownRoads };
+    const data = judgeTrack(tracks[i].points, limits[i], NO_ROADS, operationNo);
+    return { ...w, judge, data_judge: data.judge, data_unknown_roads: data.unknownRoads, unknown_roads: unknownRoads };
   });
 }

@@ -70,6 +70,7 @@ const SINGLE_COMP_ROUTES: Array<[method: "GET" | "POST" | "PUT", path: string]> 
   ["GET", "/restraint-api/net780-ways"],
   ["POST", "/restraint-api/net780-ways/run"],
   ["GET", "/restraint-api/net780-ways/edits"],
+  ["GET", "/restraint-api/net780-ways/roads"],
   ["GET", "/restraint-api/kintai/archive"],
   ["GET", "/restraint-api/kintai/diff-cache"],
   // 勤怠 Worker にしか送らない (Refs ohishi-exp/rust-ichibanboshi#322)

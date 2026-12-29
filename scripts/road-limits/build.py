@@ -1,7 +1,7 @@
 """全国の幹線道路と制限速度を、0.5 度四方のタイル (JSON) にする。週 1 回 `.github/workflows/road-limits.yml` が流す。
 
   pip install osmium==4.*
-  python build.py <作業フォルダ> <出力フォルダ> [地方 ...]      (人の印: 環境変数 MARKS に JSON のパス)
+  python build.py <作業フォルダ> <出力フォルダ> [地方 ...]      (人の決めた道: 環境変数 DECISIONS に JSON のパス)
 
 - 道の形: OpenStreetMap (Geofabrik の地方別 .osm.pbf、ODbL)
 - 制限速度: 日本道路交通情報センター「交通規制情報」の最高速度 (区間) を加工。書いていない道は OSM の maxspeed、
@@ -9,11 +9,11 @@
 - 高速・自動車専用道は入れない (relay の `highways.json` が持つ)
 
 出力: `{経度 × 2}_{緯度 × 2}.json` = {"roads": [[制限速度, 出所, 名前, [経度, 緯度, 差分経度, 差分緯度, ...]], ...]} (1e-5 度の整数)
-出所: 1 = 警察、2 = OSM。制限が 0 のとき、4 = 人が「要記憶」(アウト)、5 = 人が「誤検知」(押してよい) と
+出所: 1 = 警察、2 = OSM。制限が 0 のとき、4 = 人が「アウト」、5 = 人が「押してよい」と
 決めた道、3 = 警察のデータに最高速度以外の規制はある道、0 = OSM にしか無い道
 
-人の印 (`[{"status": "remember" | "false_positive", "points": [[秒, 緯度, 経度, km/h], ...]}]`) は、制限がどこにも書いていない道にだけ結合する。
-repo もログも公開なので、印の中身 (どこを走ったか) は出力にもログにも書かない。
+人の決めた道 (`[{"road": 名前, "status": "out" | "ok", "tracks": [[[秒, 緯度, 経度, km/h], ...], ...]}]`、古い順) は、制限がどこにも
+書いていない道にだけ結合する。repo もログも公開なので、どこを走ったかは出力にもログにも書かない。
 """
 import csv
 import glob
@@ -21,6 +21,7 @@ import json
 import math
 import os
 import sys
+import time
 import urllib.request
 import zipfile
 from collections import Counter, defaultdict
@@ -44,25 +45,41 @@ CELL = 0.01
 #: 規制の線と道がこの距離・向きの差なら同じ道とみなす
 NEAR_M, NEAR_DEG = 25, 20
 SIMPLIFY_M = 5
-#: 印の点からこの距離 (m) までの道を、走っていた道とみなす。relay の `net780-limits.ts` の `NEAR_M` と同じ
+#: 走った点からこの距離 (m) までの道を、走っていた道とみなす。relay の `net780-limits.ts` の `NEAR_M` と同じ
 ON_ROAD_M = 30
 #: relay と同じ: 一般道の警告の線と、これより空いた 2 点の間はどこを走ったか分からない秒数
 WARN_KMH, MAX_GAP_SECS = 65, 150
 #: 2 点の間の同じ名前の道を拾うときの余白 (度。約 200m)
 PAD = 0.002
-#: 同じ道に両方の印があれば「誤検知」を採る (relay の判定と同じ順)
-DECIDED = {"remember": 4, "false_positive": 5}
+DECIDED = {"out": 4, "ok": 5}
 #: 「点・線・面コード」の線
 LINE = "2"
 #: タイル 1 枚の幅 (1e-5 度)。relay の `net780-limits.ts` の `TILE` と同じ
 TILE = 50_000
 
 
+def retry(what, get):
+    """通信の一時的な切れで全体を止めない (2026-12-29 に Network is unreachable で落ちた)。"""
+    for wait in (5, 15, 30, 60, None):
+        try:
+            return get()
+        except OSError as e:
+            if wait is None:
+                raise
+            print(f"{what}: {e}。{wait} 秒後にやり直します", flush=True)
+            time.sleep(wait)
+
+
 def download(url, path):
     if not os.path.exists(path):
-        urllib.request.urlretrieve(url, path + ".part")
+        retry(url, lambda: urllib.request.urlretrieve(url, path + ".part"))
         os.replace(path + ".part", path)
     return path
+
+
+def read_json(url):
+    with urllib.request.urlopen(url, timeout=60) as r:
+        return json.load(r)
 
 
 def flat(a, b, lat):
@@ -160,61 +177,48 @@ def distance(p, a, b):
     return math.hypot(ax + t * ex, ay + t * ey)
 
 
-def decide(lines, marks):
-    """人の印 → {道の id: 4 か 5}。`lines` = {id: (制限が書いてあるか, 名前, [(経度, 緯度), ...])}。
+def decide(lines, decisions):
+    """人の決めた道 → {道の id: 4 か 5}。`lines` = {id: (制限が書いてあるか, 名前, [(経度, 緯度), ...])}。
 
-    65km/h を超えた点の道と、続けて同じ名前の道にいた 2 点の間にある同じ名前の道を採る。
+    同じ名前の道のうち、65km/h を超えた点のある区間と、続けてその道にいた 2 点の間の区間を採る。後の決定が勝つ。
+    画面に出す区間 (relay の `net780-roads.ts` の `decidedLines`) と同じ決め方。
     """
-    grid = defaultdict(set)
-    for way, (_, _, line) in lines.items():
-        for a, b in zip(line, line[1:]):
-            for x in range(math.floor(min(a[0], b[0]) / CELL), math.floor(max(a[0], b[0]) / CELL) + 1):
-                for y in range(math.floor(min(a[1], b[1]) / CELL), math.floor(max(a[1], b[1]) / CELL) + 1):
-                    grid[x, y].add(way)
-
-    def cells(x0, y0, x1, y1):
-        return {
-            way
-            for x in range(math.floor(x0 / CELL), math.floor(x1 / CELL) + 1)
-            for y in range(math.floor(y0 / CELL), math.floor(y1 / CELL) + 1)
-            for way in grid.get((x, y), ())
-        }
-
-    def nearest(p):
-        best = (ON_ROAD_M, None)
-        for way in cells(p[0] - PAD, p[1] - PAD, p[0] + PAD, p[1] + PAD):
-            line = lines[way][2]
-            d = min(distance(p, a, b) for a, b in zip(line, line[1:]))
-            if d < best[0]:
-                best = (d, way)
-        return best[1]
-
+    named = defaultdict(list)
+    for way, (_, name, _) in lines.items():
+        named[name].append(way)
     out = {}
-    for mark in sorted(marks, key=lambda m: DECIDED[m["status"]]):
-        before = None
-        for secs, lat, lon, kmh in mark["points"]:
-            p = (lon, lat)
-            way = nearest(p)
-            if way is not None and kmh > WARN_KMH:
-                ways = {way}
-                if before and secs - before[0] <= MAX_GAP_SECS and lines[way][1] and lines[way][1] == lines[before[2]][1]:
-                    q = before[1]
-                    x0, x1 = min(p[0], q[0]) - PAD, max(p[0], q[0]) + PAD
-                    y0, y1 = min(p[1], q[1]) - PAD, max(p[1], q[1]) + PAD
-                    ways |= {
-                        w
-                        for w in cells(x0, y0, x1, y1)
-                        if lines[w][1] == lines[way][1] and all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in lines[w][2])
-                    }
-                out.update({w: DECIDED[mark["status"]] for w in ways if not lines[w][0]})
-            before = (secs, p, way) if way is not None else None
+    for d in decisions:
+        ways = named.get(d["road"], [])
+        for points in d["tracks"]:
+            before = None
+            for secs, lat, lon, kmh in points:
+                p = (lon, lat)
+                near = {
+                    w
+                    for w in ways
+                    if min(abs(x - lon) + abs(y - lat) for x, y in lines[w][2]) < 0.5
+                    and min(distance(p, a, b) for a, b in zip(lines[w][2], lines[w][2][1:])) <= ON_ROAD_M
+                }
+                if near and kmh > WARN_KMH:
+                    took = set(near)
+                    if before and secs - before[0] <= MAX_GAP_SECS:
+                        x0, x1 = sorted((lon, before[1][0]))
+                        y0, y1 = sorted((lat, before[1][1]))
+                        # 点の速度は「前の点からここまでの最高」なので、前の点がいた区間も採る
+                        took |= before[2] | {
+                            w
+                            for w in ways
+                            if all(x0 - PAD <= x <= x1 + PAD and y0 - PAD <= y <= y1 + PAD for x, y in lines[w][2])
+                        }
+                    out.update({w: DECIDED[d["status"]] for w in took if not lines[w][0]})
+                before = (secs, p, near) if near else None
     return out
 
 
 def region_roads(args):
     import osmium
 
-    work, links, region, marks = args
+    work, links, region, decisions = args
     pbf = download(f"https://download.geofabrik.de/asia/japan/{region}-latest.osm.pbf", f"{work}/{region}.osm.pbf")
     grid, others, rules = read_limits(work, links, region)
     roads = {}
@@ -234,7 +238,7 @@ def region_roads(args):
         q = [(round(x * 1e5), round(y * 1e5)) for x, y in lines[o.id][2]]
         shape = [*q[0]] + [v for a, b in zip(q, q[1:]) for v in (b[0] - a[0], b[1] - a[1])]
         roads[o.id] = (kmh or (int(osm) if osm.isdigit() else 0), source_id, lines[o.id][1], shape)
-    decided = decide(lines, marks)
+    decided = decide(lines, decisions)
     for way, by in decided.items():
         roads[way] = (0, by, *roads[way][2:])
     source["人"] = len(decided)
@@ -255,21 +259,21 @@ def main():
     work, out, *only = sys.argv[1:]
     os.makedirs(work, exist_ok=True)
     os.makedirs(out, exist_ok=True)
-    with urllib.request.urlopen(f"{JARTIC}/opendata.json") as r:
-        target = next(t for t in json.load(r) if t["type"] == "typeD")
+    index = retry("opendata.json", lambda: read_json(f"{JARTIC}/opendata.json"))
+    target = next(t for t in index if t["type"] == "typeD")
     links = {t["link"].rsplit("typeD_", 1)[1][:-4]: t["link"] for t in target["targetList"]}
     unknown = set(links) - {p for prefs in REGIONS.values() for p in prefs}
     if unknown:
         raise SystemExit(f"地方の分からない県があります: {sorted(unknown)}")
     regions = only or list(REGIONS)
-    marks = []
-    if os.environ.get("MARKS"):
-        with open(os.environ["MARKS"], encoding="utf8") as f:
-            marks = json.load(f)
+    decisions = []
+    if os.environ.get("DECISIONS"):
+        with open(os.environ["DECISIONS"], encoding="utf8") as f:
+            decisions = json.load(f)
     tiles = defaultdict(dict)
     total = police = 0
     with ProcessPoolExecutor(int(os.environ.get("JOBS", "2"))) as pool:
-        for roads, limited in pool.map(region_roads, [(work, links, r, marks) for r in regions]):
+        for roads, limited in pool.map(region_roads, [(work, links, r, decisions) for r in regions]):
             total, police = total + len(roads), police + limited
             for way, road in roads.items():
                 for tile in tiles_of(road[3]):

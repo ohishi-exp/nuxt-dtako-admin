@@ -401,36 +401,37 @@ describe("PUT /restraint-api/net780-ways/review", () => {
       return [res.status, await res.json()] as [number, any];
     };
     const item = (n: number) => ({ operation_no: op(n), button: "専用", start: START });
-    const base = { button: "専用", start: START, note: "", approved_at: null, status: "false_positive", driver_cds: ["11"] };
-    expect(await mcp("/to-merge")).toEqual([200, {
-      merged: 0,
-      pending: [
-        { ...base, operation_no: op(2), points: line(34.2), data_judge: "unknown", unknown_roads: ["国道B"] },
-        { ...base, operation_no: op(3), points: line(34.1), data_judge: "out", unknown_roads: [] }, // 書いてある制限と食い違う
-      ],
-    }]);
+    expect((await mcp("/roads"))[1]).toMatchObject({
+      version: "1",
+      roads: [{ road: "国道B", marks: [{ operation_no: op(2), status: "false_positive", driver_cds: ["11"], over_at: [1, 2], decision: null }] }],
+    });
+    const [status, detail] = await mcp("/roads", { road: "国道B" });
+    expect([status, detail.shapes]).toEqual([200, [{ kmh: 0, source: 1, shape: [13105000, 3420000, 10000, 0], decided: true }]]);
+    expect((await mcp("/roads", { road: "国道A" }))[0]).toBe(404); // 制限が書いてある道は決めなくてよい
 
-    // 承認は印のある候補だけ。1 件でも無ければ何も変えない
-    expect((await mcp("/approve", { items: [item(2), item(1)] }))[0]).toBe(404);
-    expect((await mcp("/approve"))[0]).toBe(400);
-    const approved = async () => ((await mcp("/to-merge"))[1].pending as any[]).map((p) => p.approved_at !== null);
-    expect(await approved()).toEqual([false, false]);
-    expect((await mcp("/approve", { items: [item(2), item(3)] }))[1]).toMatchObject({ updated: 2 });
-    expect(await approved()).toEqual([true, true]);
-    expect((await mcp("/approve", { items: [item(3)], approved: false }))[1]).toEqual({ updated: 1, approved_at: null });
-    expect(await approved()).toEqual([true, false]);
-    // メモだけ直しても承認は残り、印を付け替えると消える
-    const saved = async (status: string, note: string) => ((await (await review({ ...item(2), status, note })).json()) as any).review.approved_at;
-    expect(await saved("false_positive", "有料")).not.toBeNull();
-    expect(await saved("confirmed", "")).toBeNull();
-    expect((await mcp("/approve", { items: [item(2)] }))[0]).toBe(404); // 確認済みには付けない
-    await mark(2, "false_positive");
-    expect(await approved()).toEqual([false, false]);
+    const decision = async () => (await mcp("/roads"))[1].roads[0].marks[0].decision;
+    expect((await mcp("/decide", { road: "国道B", status: "x", marks: [item(2)] }))[0]).toBe(400);
+    expect((await mcp("/decide", { road: "国道B", status: "ok", marks: [item(2), item(3)] }))[0]).toBe(404); // この道に無い印
+    expect(await decision()).toBeNull();
+    expect((await mcp("/decide", { road: "国道B", status: "ok", marks: [item(2)] }))[1].road.marks[0].decision).toMatchObject({ status: "ok", decided_by: "MCP" });
+    await mcp("/decide", { road: "国道B", status: "out", marks: [item(2)] });
+    expect(await decision()).toMatchObject({ status: "out" });
+    expect(db.all("SELECT road, status, marks FROM net780_road_decisions")).toEqual([{ road: "国道B", status: "out", marks: JSON.stringify([item(2)]) }]); // 前の決定は残らない
+
+    // 2 件まとめて決めた後に 1 件だけ取り消すと、残りの決定は残る
+    await mark(1, "remember");
+    const both = async () => (await mcp("/roads"))[1].roads.find((r: any) => r.road === "国道B").marks.map((m: any) => m.decision?.status ?? null);
+    put(1, [[0, 34.2, 131.1, 60], [60, 34.2, 131.11, 70]]);
+    db.exec(`UPDATE net780_analyses SET limits_version = NULL WHERE operation_no = '${op(1)}'`);
+    await call();
+    await mcp("/decide", { road: "国道B", status: "out", marks: [item(1), item(2)] });
+    expect(await both()).toEqual(["out", "out"]);
+    await mcp("/decide", { road: "国道B", status: null, marks: [item(1)] });
+    expect(await both()).toEqual([null, "out"]);
 
     roads("2", 70); // 道路データが新しくなったら引き直す
     await call();
     expect(await judges()).toMatchObject({ 3: ["ok", []] });
-    expect((await mcp("/to-merge"))[1]).toMatchObject({ merged: 1, pending: [{ operation_no: op(2) }] });
   });
 
   it("道路データを読めなくても、取得と解析は続ける", async () => {

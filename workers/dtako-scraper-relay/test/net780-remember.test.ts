@@ -54,7 +54,7 @@ describe("judgeTrack", () => {
   });
   it("1 点でもアウトならアウト。分からない道は名前を重ねずに返す", () => {
     expect(judge([null, [0, "A", 1], [60, "B", 1]])).toBe("out");
-    expect(judgeTrack(road, [null, [0, "A", 1], [0, "A", 1]], NONE, "1")).toEqual({ judge: "unknown", unknownRoads: ["A"] });
+    expect(judgeTrack(road, [null, [0, "A", 1], [0, "A", 1]], NONE, "1")).toEqual({ judge: "unknown", unknownRoads: ["A"], unknownAt: [1, 2] });
     expect(judgeTrack(road, all(null), NONE, "1").unknownRoads).toEqual([]);
   });
 });
@@ -67,7 +67,7 @@ it("markWays は候補だけに足し、線か制限速度がまだ無ければ�
     { button: "専用", start, verdict: "ok" as const },
   ];
   const tracks = [{ button: "専用", start, points: road }];
-  expect(markWays(ways, tracks, [all([0, "A", 1])], { ...NONE, remember: other }, "1")).toEqual([{ ...ways[0], judge: "out", data_judge: "unknown", unknown_roads: [] }, ways[1], ways[2]]);
+  expect(markWays(ways, tracks, [all([0, "A", 1])], { ...NONE, remember: other }, "1")).toEqual([{ ...ways[0], judge: "out", data_judge: "unknown", data_unknown_roads: ["A"], unknown_roads: [] }, ways[1], ways[2]]);
   expect(markWays(ways, tracks, null, NONE, "1")).toEqual(ways);
 });
 

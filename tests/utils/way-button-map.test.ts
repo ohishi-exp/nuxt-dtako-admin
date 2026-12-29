@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { trackPaths } from '~/utils/way-button-map'
+import { roadLine, trackPaths } from '~/utils/way-button-map'
 
 describe('trackPaths', () => {
   it('150 秒より空いた所で線を分ける', () => {
@@ -9,4 +9,8 @@ describe('trackPaths', () => {
     ])
     expect(trackPaths([])).toEqual([])
   })
+})
+
+it('roadLine は差分を足して緯度経度に戻す', () => {
+  expect(roadLine([13100000, 3400000, 1000, 0, 0, -500])).toEqual([{ lat: 34, lng: 131 }, { lat: 34, lng: 131.01 }, { lat: 33.995, lng: 131.01 }])
 })

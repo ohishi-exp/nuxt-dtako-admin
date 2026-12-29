@@ -1713,7 +1713,7 @@ describe("ALL_TOOLS", () => {
     // 専用・高速ボタンの確認の一覧と編集の差。relay の D1 と社内のイベントを読むだけ
     "get_way_buttons",
     "get_way_button_edits",
-    "get_way_button_roads_to_merge",
+    "get_way_button_roads",
     // 畳んだ結果を読むだけ (Refs ohishi-exp/rust-ichibanboshi#205 の 23)。受け側に
     // POST が無く、この tool にも apply 相当の引数が無いので write 側に置かない
     "get_kintai_day_summaries",
@@ -1769,7 +1769,7 @@ describe("ALL_TOOLS", () => {
     run_kintai_relay: "mcp.write",
     // D1 の印 (net780_way_reviews) を書く
     set_way_button_mark: "mcp.write",
-    approve_way_button_roads: "mcp.write",
+    decide_way_button_road: "mcp.write",
     run_kintai_recalc: "mcp.write",
     // 拘束サマリの R2 アーカイブ (kintai/ prefix) を書き換えうる (Refs #606-6)
     run_kintai_restraint_sync: "mcp.write",
