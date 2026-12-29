@@ -4224,8 +4224,7 @@ interface WayButtonsResponse {
       lon: number | null;
       judge?: "out" | "ok" | "unknown";
       data_judge?: "out" | "ok" | "unknown";
-      data_unknown_roads?: string[];
-      unknown_roads?: string[];
+      unspecified_roads?: string[];
     }> | null;
   }>;
   reviews: Array<{ operation_no: string; button: string; start: string; status: string; note: string }>;
@@ -4238,11 +4237,11 @@ export const getWayButtonsTool = {
     "一度も自動車専用道に乗らず、65km/h を超えて走った操作。" +
     "候補ごとに operation_no・driver_cds (乗務員CD)・button・start・end・start_kmh (押した時の速度)・max_kmh・" +
     "over_secs (65km/h 超の秒数)・lat/lon (押した場所)・mark・note を返す。" +
-    "mark は open (未確認 = 制限速度が分からず人の判断が要る。道の名前は unknown_roads) / confirmed (確認済み = 検知は正しい) / " +
+    "mark は open (未確認 = 近くに主な道が見つからず、人の判断が要る) / confirmed (確認済み = 検知は正しい) / " +
     "remember (要記憶 = 検知は正しい。同じ道は次から自動でアウト) / false_positive (誤検知 = 押してよい道。同じ道は次から数えない) / ignore (無視)。" +
-    "roads_to_decide は、印が付いていてもまだ道路データで決まらない道 (get_way_button_roads で検証する)。" +
+    "roads_to_decide は、「誤検知」を付けた、制限速度の指定が無い道 (押してよい例外かを get_way_button_roads で検証する)。" +
     "**アウトの回数は confirmed + remember (outs)。** 人の印が無い候補は自動で決まる (画面と同じ。marked_by_human が false): " +
-    "北海道は ignore、制限 65km/h 以下の道か「要記憶」の道で超えたら confirmed、制限 70km/h 以上など押してよい道だけなら false_positive。" +
+    "北海道は ignore、制限 65km/h 以下の道か、制限速度の指定が無い一般道 (法定 60km/h とみなす) で超えたら confirmed、制限 70km/h 以上など押してよい道だけなら false_positive。" +
     "counts は絞り込む前の区分ごとの件数、pending_operations はまだ判定できていない運行の数。読むだけ。",
   inputSchema: getWayButtonsArgs,
   execute: async (env: Env, { mark, ...body }: z.infer<typeof getWayButtonsArgs>) => {
@@ -4252,7 +4251,7 @@ export const getWayButtonsTool = {
     const all = res.operations.flatMap((op) =>
       (op.ways ?? [])
         .filter((w) => w.verdict === "candidate")
-        .map(({ verdict: _, off_route_over_secs, judge, data_judge: _data, data_unknown_roads, ...w }) => {
+        .map(({ verdict: _, off_route_over_secs, judge, data_judge: _data, unspecified_roads, ...w }) => {
           const review = reviews.get(key(op.operation_no, w));
           return {
             operation_no: op.operation_no,
@@ -4262,7 +4261,7 @@ export const getWayButtonsTool = {
             mark: review?.status ?? (inHokkaido(w) ? "ignore" : judge === "out" ? "confirmed" : judge === "ok" ? "false_positive" : "open"),
             marked_by_human: !!review,
             note: review?.note ?? "",
-            roads_to_decide: review?.status === "remember" || review?.status === "false_positive" ? data_unknown_roads ?? [] : [],
+            roads_to_decide: review?.status === "false_positive" ? unspecified_roads ?? [] : [],
           };
         }),
     );
@@ -4335,7 +4334,7 @@ const getWayButtonRoadsArgs = z
 export const getWayButtonRoadsTool = {
   name: "get_way_button_roads",
   description:
-    "制限速度がどこにも書いておらず、「要記憶」「誤検知」の印の付いた操作が 65km/h を超えた道の一覧 (画面 https://dtako.ippoan.org/way-button-roads )。" +
+    "制限速度の指定が無い道 (法定 60km/h とみなしてアウトにしている) のうち、「誤検知」の付いた道の一覧 (画面 https://dtako.ippoan.org/way-button-roads )。" +
     "**ユーザーと一緒に道を検証して decide_way_button_road で決める**ための材料。決めた道だけが週 1 回 (月曜 3:00) の Action で全国の道路データに取り込まれる。" +
     "roads = [{road, marks: [{status, points, over_at, decision, …}]}]。status が remember と false_positive に割れている道は特に確かめる。" +
     "points は [押してからの秒, 緯度, 経度, 前の点からの最高速度 km/h] で約 1 分に 1 点、over_at はこの道で超えた点の番号、" +
@@ -4361,7 +4360,7 @@ const decideWayButtonRoadArgs = z
 export const decideWayButtonRoadTool = {
   name: "decide_way_button_road",
   description:
-    "制限速度の書いていない道を「アウト」か「押してよい」に決める・取り消す。次の週 1 回の Action で道路データに取り込まれ、同じ区間を走った全員の判定に効く。" +
+    "制限速度の指定が無い道を「押してよい」例外にする・「アウト」に決める・取り消す。次の週 1 回の Action で道路データに取り込まれ、同じ区間を走った全員の判定に効く。" +
     "**書き込み tool。ユーザーがその道について答えたものだけを渡す** — まとめて決めない。印の種類とは独立で、印そのものは変わらない。",
   inputSchema: decideWayButtonRoadArgs,
   // **write tool。** D1 の net780_road_decisions を書く

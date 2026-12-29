@@ -369,7 +369,7 @@ describe("PUT /restraint-api/net780-ways/review", () => {
       db.exec(`UPDATE net780_analyses SET ways = '${JSON.stringify([{ button: "専用", start: START, verdict: "candidate" }])}',
         tracks = '${JSON.stringify([{ button: "専用", start: START, points }])}' WHERE operation_no = '${op(n)}'`);
     const judges = async () =>
-      Object.fromEntries(((await (await get("2026-01")).json()) as any).operations.map((o: any) => [o.operation_no.slice(-1), [o.ways[0].judge, o.ways[0].unknown_roads]]));
+      Object.fromEntries(((await (await get("2026-01")).json()) as any).operations.map((o: any) => [o.operation_no.slice(-1), [o.ways[0].judge, o.ways[0].unspecified_roads]]));
     const road = (kmh: number, name: string, lat: number) => [kmh, 1, name, [13105000, Math.round(lat * 1e5), 10000, 0]];
     const roads = (version: string, limit: number) => {
       const file = (v: unknown) => ({ json: async () => v });
@@ -384,11 +384,11 @@ describe("PUT /restraint-api/net780-ways/review", () => {
 
     roads("1", 60);
     await call();
-    expect(await judges()).toEqual({ 1: ["unknown", []], 2: ["unknown", ["国道B"]], 3: ["out", []] });
+    expect(await judges()).toEqual({ 1: ["unknown", []], 2: ["out", ["国道B"]], 3: ["out", []] }); // 1 は近くに幹線が無い
 
     const mark = (n: number, status: string) => review({ operation_no: op(n), button: "専用", start: START, status, note: "" });
     await mark(2, "remember");
-    expect(await judges()).toMatchObject({ 1: ["out", []], 2: ["unknown", ["国道B"]] }); // 自分の印では決めない
+    expect(await judges()).toMatchObject({ 1: ["out", []], 2: ["out", ["国道B"]] });
     expect(((await (await get("2026-02")).json()) as any).remembered).toEqual([
       { operation_no: op(2), button: "専用", start: START, note: "", driver_cds: ["11"], points: line(34.2) },
     ]); // 別の月でも出る

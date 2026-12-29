@@ -3617,7 +3617,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
   }
 
   /**
-   * GET /restraint-api/net780-ways/roads — 制限速度が書いておらず、印の付いた操作が 65km/h を超えた道の一覧。
+   * GET /restraint-api/net780-ways/roads — 制限速度の書いていない道のうち、「誤検知」の印が付いたか、もう決めた道の一覧。
    * `?road=名前` なら、その道の形 (制限の書いてある区間も) と、決めると取り込まれる区間 (`decided`) も返す。読むだけ。
    */
   private async handleNet780Roads(record: TheearthSessionRecord, url: URL): Promise<Response> {
@@ -3630,7 +3630,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     const name = url.searchParams.get("road");
     if (!name) return Response.json({ version, roads });
     const road = roads.find((r) => r.road === name);
-    if (!road) return dvrJsonError(404, "この道は決める必要がありません (もう道路データで決まるか、印がありません)");
+    if (!road) return dvrJsonError(404, "この道に「誤検知」の印はありません (制限速度で決まります)");
     const seen = new Set<string>();
     const shapes: LimitRoad[] = [];
     for (const tile of new Set(road.marks.flatMap((m) => m.over_at.map((i) => tileOf(m.points[i]))))) {

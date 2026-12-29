@@ -201,12 +201,12 @@ describe('/way-buttons', () => {
     w.unmount()
   })
 
-  it('道が全部決まった「要記憶」は「記憶済み」に移る。決まっていない道は検証ページへのリンクを出し、食い違いは文で出す', async () => {
-    const ops = [['1', 'remember', 'out', ['国道A']], ['2', 'remember', 'out', []], ['3', 'remember', 'ok', []], ['4', 'false_positive', 'unknown', ['国道A', '国道B']], ['5', 'false_positive', 'out', []], ['6', 'false_positive', 'ok', []]] as const
+  it('道路データでもアウトの「要記憶」は「記憶済み」に移る。「誤検知」は確かめる道のリンクか、食い違いを出す', async () => {
+    const ops = [['1', 'remember', 'unknown', []], ['2', 'remember', 'out', ['国道A']], ['3', 'remember', 'ok', []], ['4', 'false_positive', 'out', ['国道A', '国道B']], ['5', 'false_positive', 'out', []], ['6', 'false_positive', 'ok', []]] as const
     const w = await open(async () => ({
       month: '2026-01', highway_year: 2025,
       reviews: ops.map(([operation_no, status]) => ({ operation_no, button: '専用', start: '2026-01-05 09:01:40', status, note: '', reviewed_by: 'a', reviewed_at: '2026-01-06T00:00:00Z' })),
-      operations: ops.map(([operation_no, , data_judge, data_unknown_roads]) => ({ ...op, operation_no, driver_cds: ['11'], ways: [{ ...way('candidate', 9), judge: 'out', data_judge, data_unknown_roads }] })),
+      operations: ops.map(([operation_no, , data_judge, unspecified_roads]) => ({ ...op, operation_no, driver_cds: ['11'], ways: [{ ...way('candidate', 9), judge: 'out', data_judge, unspecified_roads }] })),
     }))
     const label = (k: string) => w.find(`[data-test="tab-${k}"]`).text()
     const notes = () => w.findAll('[data-test="review"]').map(r => r.text().replace(/^.*?\)\s*/, '').replace(/\s+/g, ' '))
@@ -214,10 +214,10 @@ describe('/way-buttons', () => {
     expect(w.find('[data-test="outs"]').text()).toBe('アウト 3 回')
     expect(w.find('[data-test="verify-roads"]').text()).toBe('道の検証 (2)')
     await w.find('[data-test="tab-remember"]').trigger('click')
-    expect(notes()).toEqual(['道の検証: 国道A', '道路データの制限速度では押してよい道 (印を優先)'])
-    expect(w.find('[data-test="roads-to-decide"] a').attributes('href')).toBe(`/way-button-roads?road=${encodeURIComponent('国道A')}`)
+    expect(notes()).toEqual(['', '道路データの制限速度では押してよい道 (印を優先)'])
     await w.find('[data-test="tab-false_positive"]').trigger('click')
     expect(notes()).toEqual(['道の検証: 国道A国道B', '道路データの制限速度ではアウト (印を優先)', ''])
+    expect(w.find('[data-test="roads-to-decide"] a').attributes('href')).toBe(`/way-button-roads?road=${encodeURIComponent('国道A')}`)
     w.unmount()
   })
 
@@ -249,7 +249,7 @@ describe('/way-buttons', () => {
     const load = () => ({
       month: '2026-01', highway_year: 2025, reviews: [...saved.values()],
       operations: [
-        { ...op, operation_no: '1', driver_cds: ['11'], ways: [{ ...way('candidate', 9), judge: 'unknown', unknown_roads: ['国道7号'] }] },
+        { ...op, operation_no: '1', driver_cds: ['11'], ways: [{ ...way('candidate', 9), judge: 'unknown' }] },
         { ...op, operation_no: '2', driver_cds: ['11'], ways: [{ ...way('candidate', 9), judge: remembered ? 'out' : 'unknown' }] },
         { ...op, operation_no: '3', driver_cds: ['11'], ways: [{ ...way('candidate', 9), judge: 'ok' }] },
       ],
@@ -275,7 +275,7 @@ describe('/way-buttons', () => {
     expect(w.find('[data-test="outs-by-driver"]').exists()).toBe(false)
 
     await click('[data-test="tab-open"]')
-    expect(w.find('[data-test="auto"]').text()).toBe('制限速度の分からない道: 国道7号')
+    expect(w.find('[data-test="auto"]').text()).toBe('近くに主な道が見つからない所で超えています (新しい専用道かもしれません)')
     await click('[data-test="track"]')
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyD' }))
     await flushPromises()
@@ -284,7 +284,7 @@ describe('/way-buttons', () => {
     expect(loads).toBe(2)
     expect(['open', 'confirmed', 'remember'].map(count)).toEqual(['0', '1', '1'])
     await click('[data-test="tab-confirmed"]')
-    expect(w.find('[data-test="auto"]').text()).toBe('制限 65km/h 以下の道か「要記憶」の道で超えたため自動')
+    expect(w.find('[data-test="auto"]').text()).toBe('制限 65km/h 以下の道で超えたため自動')
     expect(w.find('[data-test="outs"]').text()).toBe('アウト 2 回')
     expect(w.find('[data-test="outs-by-driver"] li').text()).toBe('山田 太郎 2 回')
 

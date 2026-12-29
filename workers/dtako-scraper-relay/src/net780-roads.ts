@@ -1,5 +1,6 @@
 /**
- * 制限速度がどこにも書いていない道を、人が道ごとに決めるための pure ロジック (画面 `/way-button-roads` と MCP)。
+ * 制限速度がどこにも書いていない道 (ふつうは 60km/h とみなしてアウト) のうち、「押してよい」例外を人が道ごとに決めるための
+ * pure ロジック (画面 `/way-button-roads` と MCP)。
  * 決めた道は週 1 回 `scripts/road-limits/build.py` が全国の道路データに取り込む。
  */
 import { GENERAL_ROAD_WARN_KMH, type TrackPoint } from "./net780-analysis";
@@ -40,16 +41,19 @@ export interface RoadToDecide {
 
 export const sameMark = (a: MarkKey, b: MarkKey): boolean => a.operation_no === b.operation_no && a.button === b.button && a.start === b.start;
 
-/** 道路データで決まらない道を、名前ごとにまとめる。決めた道も、取り込まれた後も残す (決め直せるように)。名前の無い道は決めようが無いので出さない。 */
+/**
+ * 「誤検知」の印が付いた、制限速度の書いていない道を名前ごとにまとめる (同じ道の「記憶済み」の印も並べる)。
+ * 決めた道は、取り込まれた後も残す (決め直せるように)。名前の無い道は決めようが無いので出さない。
+ */
 export function roadsToDecide(tracks: MarkedTrack[], decisions: RoadDecision[]): RoadToDecide[] {
   const roads = new Map<string, RoadToDecide>();
   for (const { limits, ...t } of tracks) {
     const byRoad = new Map<string, number[]>();
     const decidedAt = (i: number) => (limits[i]?.[2] ?? 0) >= DECIDED_OUT;
-    const unknownAt = judgeTrack(t.points, limits, NO_ROADS, t.operation_no).unknownAt;
-    const over = t.points.flatMap((p, i) => (p[3] > GENERAL_ROAD_WARN_KMH && (decidedAt(i) || unknownAt.includes(i)) ? [i] : []));
+    const { unspecifiedAt } = judgeTrack(t.points, limits, NO_ROADS, t.operation_no);
+    const over = t.points.flatMap((p, i) => (p[3] > GENERAL_ROAD_WARN_KMH && (decidedAt(i) || unspecifiedAt.includes(i)) ? [i] : []));
     for (const i of over) {
-      const road = limits[i]?.[1];
+      const road = limits[i]![1];
       if (road) byRoad.set(road, [...(byRoad.get(road) ?? []), i]);
     }
     for (const [road, over_at] of byRoad) {
@@ -59,7 +63,7 @@ export function roadsToDecide(tracks: MarkedTrack[], decisions: RoadDecision[]):
       roads.set(road, entry);
     }
   }
-  return [...roads.values()].sort((a, b) => b.marks.length - a.marks.length || a.road.localeCompare(b.road, "ja"));
+  return [...roads.values()].filter((r) => r.marks.some((m) => m.decision || m.merged || m.status === "false_positive")).sort((a, b) => b.marks.length - a.marks.length || a.road.localeCompare(b.road, "ja"));
 }
 
 /** 決めると取り込まれる区間か。`shapes` は 1 つの名前の道だけ。`build.py` の `decide` と同じ決め方。 */

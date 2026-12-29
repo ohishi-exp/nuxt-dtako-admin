@@ -65,11 +65,11 @@ describe("get_way_buttons", () => {
         operation_no: NO,
         driver_cds: ["11"],
         ways: [
-          way("09:00:00", { judge: "out", unknown_roads: [] }),
+          way("09:00:00", { judge: "out", unspecified_roads: [] }),
           way("10:00:00", { judge: "out" }),
           way("11:00:00", { judge: "out", lat: 43, lon: 141.3 }),
           way("11:10:00", { judge: "ok" }),
-          way("11:20:00", { judge: "unknown", unknown_roads: ["国道7号"] }),
+          way("11:20:00", { judge: "unknown", unspecified_roads: [] }),
         ],
       }],
       reviews: [review("10:00:00", "remember")],
@@ -78,18 +78,17 @@ describe("get_way_buttons", () => {
     expect(candidates.map((c) => [c.mark, c.marked_by_human])).toEqual([
       ["confirmed", false], ["remember", true], ["ignore", false], ["false_positive", false], ["open", false],
     ]);
-    expect(candidates[4]).toMatchObject({ unknown_roads: ["国道7号"] });
     expect(outs).toBe(2);
   });
 
-  it("印の付いた候補だけ、まだ決まっていない道を返す", async () => {
-    const unknown = { judge: "out", data_judge: "unknown", data_unknown_roads: ["国道7号"] };
+  it("「誤検知」の候補だけ、例外かを確かめる道を返す", async () => {
+    const unknown = { judge: "out", data_judge: "out", unspecified_roads: ["国道7号"] };
     const { env } = setup({
-      operations: [{ operation_no: NO, driver_cds: ["11"], ways: [way("09:00:00", unknown), way("10:00:00", unknown), way("11:00:00", unknown)] }],
-      reviews: [review("09:00:00", "remember"), review("10:00:00", "false_positive")],
+      operations: [{ operation_no: NO, driver_cds: ["11"], ways: [way("09:00:00", unknown), way("10:00:00", unknown), way("11:00:00", unknown), way("11:10:00")] }],
+      reviews: [review("09:00:00", "remember"), review("10:00:00", "false_positive"), review("11:10:00", "false_positive")], // 最後はまだ制限速度を引いていない
     });
     const { candidates } = await getWayButtonsTool.execute(env, { month: "2026-01" });
-    expect(candidates.map((c) => c.roads_to_decide)).toEqual([["国道7号"], ["国道7号"], []]);
+    expect(candidates.map((c) => c.roads_to_decide)).toEqual([[], ["国道7号"], [], []]);
     expect(candidates[0]).not.toHaveProperty("data_judge");
   });
 

@@ -5,7 +5,7 @@ import { decidedLines, type MarkedTrack, parseRoadDecision, type RoadDecision, r
 
 const points: TrackPoint[] = [[0, 34, 131, 60], [60, 34, 131.01, 70], [120, 34, 131.02, 70]];
 const track = (no: string, limits: PointLimit[], over: Partial<MarkedTrack> = {}): MarkedTrack => ({
-  operation_no: no, button: "専用", start: "2026-01-05 09:00:00", status: "remember", note: "", driver_cds: ["11"], points, limits, ...over,
+  operation_no: no, button: "専用", start: "2026-01-05 09:00:00", status: "false_positive", note: "", driver_cds: ["11"], points, limits, ...over,
 });
 const key = (no: string) => ({ operation_no: no, button: "専用", start: "2026-01-05 09:00:00" });
 const decision = (road: string, status: "out" | "ok", nos: string[]): RoadDecision => ({ road, status, marks: nos.map(key), decided_by: null, decided_at: "t" });
@@ -19,6 +19,12 @@ describe("roadsToDecide", () => {
     expect(roads.map((r) => [r.road, r.marks.map((m) => [m.operation_no, m.over_at])])).toEqual([["B", [["1", [2]], ["2", [1]]]], ["A", [["1", [1]]]]]);
     expect(roads[0].marks[0]).not.toHaveProperty("limits");
     expect(roadsToDecide([track("1", [null, [0, "い", 0], [0, "あ", 0]])], []).map((r) => r.road)).toEqual(["あ", "い"]);
+  });
+  it("「記憶済み」の印しか無い道は出さない。「誤検知」もある道には並べて出す", () => {
+    const remember = (no: string, name: string) => track(no, [null, [0, name, 0], null], { status: "remember" });
+    const roads = roadsToDecide([remember("1", "A"), remember("2", "B"), track("3", [null, [0, "B", 0], null])], []);
+    expect(roads.map((r) => [r.road, r.marks.map((m) => m.status)])).toEqual([["B", ["remember", "false_positive"]]]);
+    expect(roadsToDecide([remember("1", "A")], [decision("A", "out", ["1"])])).toHaveLength(1); // 決めた道は残す
   });
   it("取り込み済みの道も、決め直せるように残す", () => {
     const [road] = roadsToDecide([track("1", [null, [0, "B", 4], [0, "B", 5]]), track("2", [null, [0, "B", 4], [0, "B", 0]])], []);

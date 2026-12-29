@@ -6,7 +6,7 @@ import { describeCaughtError } from '@ohishi-exp/dtako-kit'
 import { roadLine, trackPaths, type TrackPoint } from '~/utils/way-button-map'
 
 /**
- * 制限速度がどこにも書いていない道を、地図で確かめて「アウト」か「押してよい」か決める。
+ * 制限速度の書いていない道 (ふつうは 60km/h とみなしてアウト) のうち、「誤検知」の付いた道が「押してよい」例外かを地図で確かめて決める。
  * 決めた道は週 1 回、全国の道路データに取り込まれる (relay `net780-roads.ts`)。`?road=名前` でその道を開く。
  */
 
@@ -188,7 +188,7 @@ onMounted(() => {
         道の検証
       </h1>
       <p class="text-sm text-gray-500 dark:text-gray-400">
-        制限速度がどこにも書いていない道です。地図で確かめて道ごとに決めると、週 1 回 (月曜 3:00) 全国の道路データに取り込まれ、同じ区間を走った全員の判定に効きます。
+        制限速度の指定が無い道は、法定の 60km/h とみなしてアウトにしています。「誤検知」を付けた道がその例外 (押してよい道) かを地図で確かめて決めると、週 1 回 (月曜 3:00) 全国の道路データに取り込まれ、同じ区間を走った全員の判定に効きます。
         <span v-if="version">道路データ: {{ version }}</span>
       </p>
     </div>
@@ -196,7 +196,7 @@ onMounted(() => {
       {{ error }}
     </p>
     <p v-if="!loading && !error && !roads.length" class="text-sm" data-test="empty">
-      決める道はありません。
+      「誤検知」の付いた、制限速度の指定が無い道はありません。
     </p>
     <div v-if="roads.length" class="flex-1 min-h-0 grid gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
       <ul class="lg:overflow-y-auto space-y-1">
@@ -208,7 +208,7 @@ onMounted(() => {
             data-test="road"
           >
             <span class="block font-bold">{{ r.road }}</span>
-            <span class="block text-xs text-gray-500">要記憶 {{ count(r, 'remember') }} ・ 誤検知 {{ count(r, 'false_positive') }}</span>
+            <span class="block text-xs text-gray-500">記憶 {{ count(r, 'remember') }} ・ 誤検知 {{ count(r, 'false_positive') }}</span>
             <span class="block text-xs" :class="state(r) === '印が割れている' ? 'font-bold text-amber-600 dark:text-amber-400' : 'text-gray-500'">{{ state(r) }}</span>
           </NuxtLink>
         </li>
@@ -229,7 +229,7 @@ onMounted(() => {
           <a :href="googleMaps" target="_blank" rel="noopener" class="text-sm text-blue-600 dark:text-blue-400 hover:underline ml-auto">Google マップで開く</a>
         </div>
         <p v-else-if="name && !loading" class="text-sm mb-2" data-test="unknown-road">
-          「{{ name }}」は、決める必要がありません (もう道路データで決まるか、印がありません)。左から選んでください。
+          「{{ name }}」に「誤検知」の印はありません (制限速度で決まります)。
         </p>
         <p class="text-sm mb-2 min-h-5" data-test="selected">
           {{ selected ?? '線か丸を押すと内容が出ます' }}
