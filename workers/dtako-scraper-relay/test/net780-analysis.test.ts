@@ -51,6 +51,9 @@ describe("isOnHighway", () => {
     expect(isOnHighway(real, 33.201, 130.2144)).toBe(true);
     expect(isOnHighway(real, 32.8389, 130.0102)).toBe(true);
     expect(isOnHighway(real, 34, 139)).toBe(false);
+    // 八木山バイパス (専用道の印が無い有料道路。手で足した)
+    expect(isOnHighway(real, 33.60673, 130.58308)).toBe(true);
+    expect(isOnHighway(real, 33.6001, 130.59691)).toBe(true);
   });
 });
 

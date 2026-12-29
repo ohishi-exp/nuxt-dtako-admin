@@ -5,11 +5,14 @@
 //   2. OpenStreetMap の日本の自動車専用道を取る (約 60MB):
 //      curl -o osm.json https://overpass-api.de/api/interpreter --data-urlencode 'data=[out:json][timeout:90];
 //        area["ISO3166-1"="JP"][admin_level=2]->.j;
-//        (way(area.j)["motorroad"="yes"];way(area.j)["highway"="motorway"];);out tags geom;'
+//        (way(area.j)["motorroad"="yes"];way(area.j)["highway"="motorway"];
+//         way(area.j)["name"="八木山バイパス"]["toll"="yes"];);out tags geom;'
 //   3. node scripts/highways/build.mjs <展開先>/UTF-8/N06-YY_HighwaySection.geojson osm.json 20YY
 //
 // **N06 だけでは足りない。** 有明海沿岸道路・島原道路など、地域高規格道路の自動車専用道が載っておらず、正しく「専用」を
 // 押した操作が候補に出た (2026-12-29)。OSM からは N06 に無い区間だけを足す (容量とメモリのため)。
+//
+// 八木山バイパス (篠栗IC〜穂波東IC) は専用道の印が無い有料道路だが、「高速」「専用」で走ってよい道として足す (2026-12-29)。
 //
 // 出力: { year, lines }。lines の 1 本は 1e-5 度の整数で [経度, 緯度, 差分経度, 差分緯度, ...]。
 // ライセンス: N06 は CC BY 4.0 (現況 = 設置期間の終了年 9999 の利用に限る。時系列の利用は非商用なので過去の路線は載せない)、

@@ -33,6 +33,7 @@ import {
   type GcpShiftOverlap,
 } from "../../../dtako-scraper-relay/src/gcp-day-summaries";
 import { OPE_NO_RE, START_OPE_RE } from "../../../dtako-scraper-relay/src/theearth-report-client";
+import { inHokkaido, NET780_REVIEW_STATUSES, REVIEW_NOTE_MAX } from "../../../dtako-scraper-relay/src/net780-review";
 import { CRON_BATCH_MAX_ITEMS } from "../../../dtako-scraper-relay/src/cron-batch";
 import {
   SCRAPE_ERROR_LIST_DEFAULT_LIMIT,
@@ -4191,7 +4192,137 @@ export const getMinWageAnnualReportTool = {
   },
 } satisfies ToolEntry<typeof getMinWageAnnualReportArgs>;
 
+// ── 専用・高速ボタンの確認 (dtako の /way-buttons) ──────────────────────────────
+
+const wayOperationNo = z.string().regex(/^\d{22}$/).describe("22 桁の運行NO (get_way_buttons の operation_no)");
+const wayCompId = z.string().optional().describe("会社。省略すると relay の既定 (KINTAI_COMP_ID)");
+
+const getWayButtonsArgs = z
+  .object({
+    month: z.string().regex(/^\d{4}-\d{2}$/).describe("出庫した月 (YYYY-MM)"),
+    mark: z
+      .enum(["open", ...NET780_REVIEW_STATUSES])
+      .optional()
+      .describe("区分で絞る。open = 未確認。省略すると全部"),
+    comp_id: wayCompId,
+  })
+  .strict();
+
+interface WayButtonsResponse {
+  operations: Array<{
+    operation_no: string;
+    driver_cds: string[];
+    ways: Array<{
+      button: string;
+      start: string;
+      end: string;
+      verdict: string;
+      start_kmh: number | null;
+      max_kmh: number;
+      off_route_over_secs: number;
+      lat: number | null;
+      lon: number | null;
+    }> | null;
+  }>;
+  reviews: Array<{ operation_no: string; button: string; start: string; status: string; note: string }>;
+}
+
+export const getWayButtonsTool = {
+  name: "get_way_buttons",
+  description:
+    "「専用・高速ボタンの確認」(dtako の /way-buttons) の確認候補の一覧。候補 = 車載器の「専用」「高速」を押してから切るまで" +
+    "一度も自動車専用道に乗らず、65km/h を超えて走った操作。**不正と決まったものではない** (場所と速度だけの判定で、" +
+    "道路データに無い有料道路なども混ざる)。" +
+    "候補ごとに operation_no・driver_cds (乗務員CD)・button・start・end・start_kmh (押した時の速度)・max_kmh・" +
+    "over_secs (65km/h 超の秒数)・lat/lon (押した場所)・mark・note を返す。" +
+    "mark は open (未確認) / confirmed (確認済み = 見て問題なし) / false_positive (誤検知) / " +
+    "remember (要記憶 = 65km/h 超がありえない一般道) / ignore (無視)。印の無い北海道の候補は ignore になる (画面と同じ)。" +
+    "counts は絞り込む前の区分ごとの件数、pending_operations はまだ判定できていない運行の数。読むだけ。",
+  inputSchema: getWayButtonsArgs,
+  execute: async (env: Env, { mark, ...body }: z.infer<typeof getWayButtonsArgs>) => {
+    const res = (await callRelay(env, "/kintai-relay/net780-ways", body)) as WayButtonsResponse;
+    const key = (no: string, w: { button: string; start: string }) => `${no} ${w.button} ${w.start}`;
+    const reviews = new Map(res.reviews.map((r) => [key(r.operation_no, r), r]));
+    const all = res.operations.flatMap((op) =>
+      (op.ways ?? [])
+        .filter((w) => w.verdict === "candidate")
+        .map(({ verdict: _, off_route_over_secs, ...w }) => {
+          const review = reviews.get(key(op.operation_no, w));
+          return {
+            operation_no: op.operation_no,
+            driver_cds: op.driver_cds,
+            ...w,
+            over_secs: off_route_over_secs,
+            mark: review?.status ?? (inHokkaido(w) ? "ignore" : "open"),
+            note: review?.note ?? "",
+          };
+        }),
+    );
+    const counts: Record<string, number> = { open: 0 };
+    for (const s of NET780_REVIEW_STATUSES) counts[s] = 0;
+    for (const c of all) counts[c.mark]++;
+    return {
+      month: body.month,
+      counts,
+      pending_operations: res.operations.filter((op) => !op.ways).length,
+      candidates: mark ? all.filter((c) => c.mark === mark) : all,
+    };
+  },
+};
+
+const getWayButtonEditsArgs = z.object({ operation_no: wayOperationNo, comp_id: wayCompId }).strict();
+
+export const getWayButtonEditsTool = {
+  name: "get_way_button_edits",
+  description:
+    "運行 1 件について、車載器の元の記録と社内のデジタコの今のイベントの差 (後からの編集らしい所) を返す。" +
+    "ボタンの時刻・種類の変更と、動いているのに休憩・休息になっている所が分かる。**消された休憩・休息は分からない。**" +
+    "edits が空なら差は見つからなかった。社内の DB を読むので重い — 気になる運行だけ 1 件ずつ呼び、並べて呼ばない。読むだけ。",
+  inputSchema: getWayButtonEditsArgs,
+  execute: async (env: Env, args: z.infer<typeof getWayButtonEditsArgs>) =>
+    await callRelay(env, "/kintai-relay/net780-ways/edits", args),
+};
+
+const setWayButtonMarkArgs = z
+  .object({
+    operation_no: wayOperationNo,
+    button: z.enum(["専用", "高速"]),
+    start: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
+      .describe("押した時刻 (get_way_buttons の start をそのまま)"),
+    status: z
+      .enum(NET780_REVIEW_STATUSES)
+      .nullable()
+      .describe(
+        "confirmed (確認済み = 見て問題なし) / false_positive (誤検知) / remember (要記憶) / ignore (無視)。" +
+          "null = 印とメモを消して未確認に戻す",
+      ),
+    note: z
+      .string()
+      .max(REVIEW_NOTE_MAX)
+      .describe("メモ。**今のメモを置き換える** — 残すときは get_way_buttons の note をそのまま渡す。無ければ空文字"),
+    comp_id: wayCompId,
+  })
+  .strict();
+
+export const setWayButtonMarkTool = {
+  name: "set_way_button_mark",
+  description:
+    "「専用・高速ボタンの確認」の候補 1 件に、印とメモを付ける・直す・外す。画面 (/way-buttons) にすぐ出る。" +
+    "**書き込み tool。人が付けた印も上書きする**ので、付ける前に get_way_buttons で今の mark と note を見ること。" +
+    "印は自動で仕分けるための正解データにもなるので、ユーザーの判断を聞かずに付けない。付けた人は「MCP」と残る。",
+  inputSchema: setWayButtonMarkArgs,
+  // **write tool。** D1 の net780_way_reviews を書く
+  requiresScope: "mcp.write",
+  execute: async (env: Env, args: z.infer<typeof setWayButtonMarkArgs>) =>
+    await callRelay(env, "/kintai-relay/net780-ways/review", args),
+};
+
 export const ALL_TOOLS: ToolEntry<z.ZodTypeAny>[] = [
+  getWayButtonsTool as unknown as ToolEntry<z.ZodTypeAny>,
+  getWayButtonEditsTool as unknown as ToolEntry<z.ZodTypeAny>,
+  setWayButtonMarkTool as unknown as ToolEntry<z.ZodTypeAny>,
   listCompaniesTool as unknown as ToolEntry<z.ZodTypeAny>,
   listMonthsTool as unknown as ToolEntry<z.ZodTypeAny>,
   getWageReportTool as unknown as ToolEntry<z.ZodTypeAny>,
