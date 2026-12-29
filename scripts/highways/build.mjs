@@ -5,19 +5,18 @@
 //   2. OpenStreetMap の日本の自動車専用道を取る (約 60MB):
 //      curl -o osm.json https://overpass-api.de/api/interpreter --data-urlencode 'data=[out:json][timeout:90];
 //        area["ISO3166-1"="JP"][admin_level=2]->.j;
-//        (way(area.j)["motorroad"="yes"];way(area.j)["highway"="motorway"];
-//         way(area.j)["name"="八木山バイパス"]["toll"="yes"];);out tags geom;'
+//        (way(area.j)["motorroad"="yes"];way(area.j)["highway"="motorway"];);out tags geom;'
 //   3. node scripts/highways/build.mjs <展開先>/UTF-8/N06-YY_HighwaySection.geojson osm.json 20YY
+//   4. node scripts/highways/extra.mjs   (人が「走ってよい」と決めた道を足す。1〜3 は上書きなので毎回要る)
 //
 // **N06 だけでは足りない。** 有明海沿岸道路・島原道路など、地域高規格道路の自動車専用道が載っておらず、正しく「専用」を
 // 押した操作が候補に出た (2026-12-29)。OSM からは N06 に無い区間だけを足す (容量とメモリのため)。
-//
-// 八木山バイパス (篠栗IC〜穂波東IC) は専用道の印が無い有料道路だが、「高速」「専用」で走ってよい道として足す (2026-12-29)。
 //
 // 出力: { year, lines }。lines の 1 本は 1e-5 度の整数で [経度, 緯度, 差分経度, 差分緯度, ...]。
 // ライセンス: N06 は CC BY 4.0 (現況 = 設置期間の終了年 9999 の利用に限る。時系列の利用は非商用なので過去の路線は載せない)、
 // OSM は ODbL (© OpenStreetMap contributors)。どちらも画面に出典を出す。
 import { readFileSync, writeFileSync } from 'node:fs'
+import { encode, M_PER_DEG } from './geometry.mjs'
 
 const [n06Path, osmPath, year] = process.argv.slice(2)
 if (!osmPath || !/^\d{4}$/.test(year ?? '')) {
@@ -25,38 +24,8 @@ if (!osmPath || !/^\d{4}$/.test(year ?? '')) {
   process.exit(1)
 }
 
-/** 間引きで形がずれてよい上限 (m)。路線上かどうかは 50m で見るので十分小さい。 */
-const TOLERANCE_M = 5
 /** OSM の区間のうち、N06 の路線からこの距離 (m) より離れた点があるものだけを足す。 */
 const COVERED_M = 40
-const M_PER_DEG = 111_320
-
-/** Douglas-Peucker。 */
-function simplify(points) {
-  const keep = new Set([0, points.length - 1])
-  const stack = [[0, points.length - 1]]
-  while (stack.length) {
-    const [a, b] = stack.pop()
-    const k = Math.cos(points[a][1] * Math.PI / 180) * M_PER_DEG
-    const dx = (points[b][0] - points[a][0]) * k
-    const dy = (points[b][1] - points[a][1]) * M_PER_DEG
-    const len2 = dx * dx + dy * dy
-    let far = 0
-    let at = 0
-    for (let i = a + 1; i < b; i++) {
-      const x = (points[i][0] - points[a][0]) * k
-      const y = (points[i][1] - points[a][1]) * M_PER_DEG
-      const t = len2 ? Math.max(0, Math.min(1, (x * dx + y * dy) / len2)) : 0
-      const d = Math.hypot(x - t * dx, y - t * dy)
-      if (d > far) [far, at] = [d, i]
-    }
-    if (far > TOLERANCE_M) {
-      keep.add(at)
-      stack.push([a, at], [at, b])
-    }
-  }
-  return [...keep].sort((x, y) => x - y).map(i => points[i])
-}
 
 const n06 = JSON.parse(readFileSync(n06Path, 'utf8')).features
   .filter(f => String(f.properties.N06_003) === '9999')
@@ -92,10 +61,6 @@ const osm = JSON.parse(readFileSync(osmPath, 'utf8')).elements
   .map(e => e.geometry.map(p => [p.lon, p.lat]))
   .filter(line => !line.every(covered))
 
-const encode = (line) => {
-  const q = simplify(line).map(p => [Math.round(p[0] * 1e5), Math.round(p[1] * 1e5)])
-  return q.flatMap((p, i) => i ? [p[0] - q[i - 1][0], p[1] - q[i - 1][1]] : p)
-}
 const out = new URL('../../workers/dtako-scraper-relay/src/highways.json', import.meta.url)
 writeFileSync(out, `${JSON.stringify({ year: Number(year), lines: [...n06, ...osm].map(encode) })}\n`)
 console.log(`N06 ${n06.length} 本 + OSM ${osm.length} 本を書き出しました`)
