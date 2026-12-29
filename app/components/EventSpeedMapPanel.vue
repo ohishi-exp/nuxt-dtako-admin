@@ -29,7 +29,7 @@ const props = defineProps<{
    * `buildSpeedChartData` を選択範囲固定で利用)。 */
   speedPoints: Net780SpeedPoint[]
   range: { fromTs: number, toTs: number } | null
-  /** 渡すと「この速度を超えたか」で見る版になる: 呼び出し側のモーダルの中に大きく置き、グラフに線を引き、
+  /** 渡すと「この速度を超えたか」で見る版になる: 呼び出し側の全画面モーダルいっぱいに置き、グラフに線を引き、
    *  凡例を 2 色にする (`segments` の色は呼び出し側が同じ 2 色で塗る)。既定は画面右下のフローティング。 */
   limit?: { kmh: number, over: string, under: string }
   /** 地図の開始・終了のピンに書く文字。 */
@@ -196,7 +196,7 @@ const overlayKind = computed<OverlayKind>(() => {
 <template>
   <div
     class="bg-white dark:bg-gray-900 overflow-hidden"
-    :class="limit ? 'w-full' : 'fixed bottom-4 right-4 z-40 w-[420px] max-w-[calc(100vw-2rem)] rounded-lg shadow-lg border border-gray-200 dark:border-gray-800'"
+    :class="limit ? 'w-full h-full flex flex-col' : 'fixed bottom-4 right-4 z-40 w-[420px] max-w-[calc(100vw-2rem)] rounded-lg shadow-lg border border-gray-200 dark:border-gray-800'"
   >
     <div class="flex items-center justify-between px-3 py-2 border-b border-gray-200 dark:border-gray-800">
       <slot name="header">
@@ -210,7 +210,7 @@ const overlayKind = computed<OverlayKind>(() => {
     </div>
     <slot />
 
-    <div class="relative w-full bg-gray-100 dark:bg-gray-800" :class="limit ? 'h-[50vh]' : 'h-64'">
+    <div class="relative w-full bg-gray-100 dark:bg-gray-800" :class="limit ? 'flex-1 min-h-0' : 'h-64'">
       <div ref="mapEl" class="w-full h-full" />
       <div
         v-if="overlayKind"

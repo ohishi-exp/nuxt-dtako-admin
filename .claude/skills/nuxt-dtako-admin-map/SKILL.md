@@ -1704,8 +1704,8 @@ autofill の手がかりとして要る。
 - **判定は `net780-analysis.ts`**。道路は国土数値情報 N06 + OSM (`highways.json`、年 1 回 `scripts/highways/build.mjs` で更新)。
   **N06 だけだと有明海沿岸道路・島原道路などの専用道が抜け、正しい操作が候補に出る**。普通のバイパスは載せない (一般道扱いで正しい)。
   候補は「一度も専用道に乗らなかった」操作だけ (`partial` = 手前で押した・切り忘れは出さない)
-- 人が付ける印 (確認済み・誤検知・要記憶・メモ。**将来の自動の仕分けの正解データ**) は D1 `net780_way_reviews` (`PUT /restraint-api/net780-ways/review`)。判定とは別の表なので、判定し直しても残る
-- 画面の「経路」は `WayButtonTrack.vue` が R2 の zip から `EventSpeedMapPanel` をモーダルで出す (`limit` = 65km/h を超えたかの 2 色)。↑↓ で前後の候補、A/S/D で印、F でメモ、G で未確認に戻す (zip は 7 日で消えるので、その後は出ない)
+- 人が付ける印 (確認済み・誤検知・要記憶・無視・メモ。要記憶 = 65km/h 超がありえない一般道。北海道は印が無くても画面が「無視」に入れる。**将来の自動の仕分けの正解データ**) は D1 `net780_way_reviews` (`PUT /restraint-api/net780-ways/review`)。判定とは別の表なので、判定し直しても残る
+- 画面の「経路」は `WayButtonTrack.vue` が R2 の zip から `EventSpeedMapPanel` をモーダルで出す (`limit` = 65km/h を超えたかの 2 色)。↑↓ で前後の候補、A/S/D/F で印、G でメモ、H で未確認に戻す (zip は 7 日で消えるので、その後は出ない)
 - 結果は D1 `net780_analyses`。`ways` = 判定、`tracks` = 候補の線だけ (約 1 分に 1 点。zip が消えても残る。NULL の行は次の回で入れ直す)、`origin` = 車載器の元の時刻 (編集後の行と比べる材料。まだ画面は使っていない)
 - `.spd` の読み方は relay (`net780-spd.ts`) と画面の wasm (`ohishi-exp/net780-wasm` の `core/src/spd.rs`、`vendor/` に手で写す) の 2 か所。片方を変えたらもう片方も
 
