@@ -1450,3 +1450,8 @@ branches = true
 [[files]]
 path = "app/utils/login-return-path.ts"
 branches = true
+
+# `/way-buttons` の地図に出す「要記憶」の道 (GPS の途切れで線を分ける)。
+[[files]]
+path = "app/utils/way-button-map.ts"
+branches = true

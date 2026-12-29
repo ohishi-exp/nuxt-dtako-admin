@@ -378,6 +378,10 @@ describe("PUT /restraint-api/net780-ways/review", () => {
     await review({ operation_no: op(3), button: "専用", start: START, status: "remember" });
     expect(await auto()).toEqual({ 1: [true, "false_positive"], 2: [false, "confirmed"], 3: [false, null] }); // 自分の印では決めない
 
+    expect(((await (await get("2026-02")).json()) as any).remembered).toEqual([
+      { operation_no: op(3), button: "専用", start: START, note: "", driver_cds: ["11"], points: line(34, 131) },
+    ]); // 別の月でも出る
+
     for (const n of [1, 2]) await review({ operation_no: op(n), button: "専用", start: START, status: "false_positive", note: "有料" });
     const res: Response = await relay.fetch(new Request("https://relay.internal/cron/net780-ways/to-add", { method: "POST", body: JSON.stringify({ comp_id: COMP }) }));
     expect(await res.json()).toEqual({

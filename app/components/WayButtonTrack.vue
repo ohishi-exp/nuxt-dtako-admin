@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /** 「専用」「高速」を押してから切るまでの経路と速度を、運行詳細と同じ地図パネルをモーダルにして出す (`/way-buttons` 用)。
  *  元は R2 の NET780 の生データ。自動で取ったものは 7 日で消えるので、古い操作はパネルが「保存されていない」と出す。 */
+import { REMEMBERED_COLOR } from '~/utils/way-button-map'
 import { parseEventDatetimeToTs } from '~/utils/event-data-table'
 import { buildSpeedColoredSegments, filterPointsByRange, filterValidGpsPoints } from '~/utils/net780'
 
@@ -11,6 +12,8 @@ const props = defineProps<{
   end: string
   /** 次に見る運行。今の運行を出し終えたら先に読んでおく */
   nextOperationNo?: string
+  /** 「要記憶」の道 */
+  roads?: google.maps.LatLngLiteral[][]
 }>()
 const emit = defineEmits<{ close: [] }>()
 
@@ -18,6 +21,8 @@ const emit = defineEmits<{ close: [] }>()
 const LIMIT_KMH = 65
 const OVER_COLOR = '#dc2626'
 const UNDER_COLOR = '#2563eb'
+
+const roadLayer = computed(() => ({ color: REMEMBERED_COLOR, label: '要記憶の道', paths: props.roads ?? [] }))
 
 const net780 = useNet780OperationData(() => props.operationNo)
 watch(() => props.operationNo, () => net780.ensureLoaded(), { immediate: true })
@@ -56,6 +61,7 @@ const speedPoints = computed(() => (net780.result.value?.speed ?? []).filter((p)
     <template #content>
       <EventSpeedMapPanel
         :limit="{ kmh: LIMIT_KMH, over: OVER_COLOR, under: UNDER_COLOR }"
+        :roads="roadLayer"
         :marker-labels="['押した', '切った']"
         :status="net780.status.value"
         :error-message="net780.error.value"
