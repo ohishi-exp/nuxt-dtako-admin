@@ -190,10 +190,14 @@ import { pickDayOperationsList } from "./dtako-day-operations-list";
 import { pickOnpremMonthOperations } from "./onprem-month-operations";
 import { analyzeNet780, buildHighwayIndex, net780FilesFromZip } from "./net780-analysis";
 import {
+  countByDay,
+  jstDaysAgo,
   NET780_WATCH_BUDGET_MS,
+  NET780_WATCH_DAYS,
+  NET780_WATCH_MAX_ATTEMPTS,
+  NET780_WATCH_ZIP_DAYS,
+  net780WatchDays,
   type Net780WatchOperation,
-  net780WatchWindow,
-  pendingOperations,
   pickWatchOperations,
 } from "./net780-watch";
 import n06Highways from "./n06-highways.json";
@@ -989,6 +993,14 @@ const KINTAI_SINGLE_COMP_PATHS = new Set([
   "/restraint-api/kintai/archive",
   "/restraint-api/kintai/diff-cache",
 ]);
+
+/** `net780_analyses` のうち、まだ解析できていない運行。 */
+interface Net780PendingRow {
+  operation_no: string;
+  /** JSON 配列 */
+  driver_cds: string;
+  ended_at: string;
+}
 
 /** `KINTAI_SINGLE_COMP_PATHS`・`KINTAI_COMPS_PATHS` と wage-report の打刻系を止めた時の文言。
  * `judgeFoldScope` の `detail` (KINTAI_COMP_ID の値・fold 向けの文言入り) は閲覧者へ返さない。 */
@@ -3248,16 +3260,8 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       // 一覧は読取日がおよそ 3 か月以内の運行しか出さない。古い運行は運行NO から直接選んで取る
       // (`net780DirectTarget`)。取れた zip がその運行のものか (中のフォルダ名) を確かめてから保存する
       target = net780DirectTarget(item.opeNo);
-      let direct: ArrayBuffer | null = null;
-      try {
-        direct = await retryNet780Download(() =>
-          this.withTheearthLoginSession(account, jobState, (jar) => downloadNet780Zip(jar, [target])),
-        );
-      } catch (err) {
-        if (err instanceof VenusSessionExpiredError) throw err;
-        console.log(JSON.stringify({ net780_archive: "direct_failed", comp_id: account.comp_id, ope_no: item.opeNo, error: describeUnknownError(err) }));
-      }
-      if (!direct || !net780ZipHasOperation(listZipEntryNames(direct), item.opeNo)) {
+      const direct = await this.downloadNet780Direct(account, jobState, target);
+      if (!direct) {
         const message = `${describeNet780NotFound(key, lastParams!, lastRowCount, NET780_SEARCH_MAX_ROWS)} (運行NO で直接選んでも取れませんでした)`;
         console.log(
           JSON.stringify({ net780_archive: "not_found", comp_id: account.comp_id, ope_no: item.opeNo, index, message }),
@@ -3309,19 +3313,25 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
    */
   private async runNet780Watch(account: DtakoAccountRaw, reader: KintaiReader, db: D1Database): Promise<void> {
     const startedMs = Date.now();
-    const { from, to, months } = net780WatchWindow(new Date(startedMs));
-    const responses = await Promise.all(
-      months.map(async (month) => {
-        const res = await reader.read(`/api/kintai/reading-dates?month=${month}`);
-        if (!res.ok) throw new Error(`reading-dates (${month}) が ${res.status} を返しました`);
-        return res.json();
-      }),
-    );
-    const { results: rows } = await db
-      .prepare("SELECT operation_no, attempts, ways IS NOT NULL AS done FROM net780_analyses WHERE comp_id = ? AND ended_at >= ?")
-      .bind(account.comp_id, from)
-      .all<{ operation_no: string; attempts: number; done: number }>();
-    const pending = pendingOperations(pickWatchOperations(responses, from, to), rows);
+    const expired = await this.deleteExpiredNet780Zips(db, account.comp_id, new Date(startedMs).toISOString());
+    // 一覧は 1 日ずつ順に読む (社内の DB に重い読みを並べない)。読めない日があっても、覚えている残りは進める
+    for (const day of net780WatchDays(new Date(startedMs))) {
+      try {
+        const res = await reader.read(`/api/kintai/reading-dates?date=${day}`);
+        if (!res.ok) throw new Error(`reading-dates が ${res.status} を返しました`);
+        await this.rememberNet780Operations(db, account.comp_id, pickWatchOperations(await res.json(), day));
+      } catch (err) {
+        console.error(JSON.stringify({ net780_watch: "list_failed", comp_id: account.comp_id, day, error: describeUnknownError(err) }));
+      }
+    }
+    const listMs = Date.now() - startedMs;
+    const { results: pending } = await db
+      .prepare(
+        `SELECT operation_no, driver_cds, ended_at FROM net780_analyses
+          WHERE comp_id = ? AND ways IS NULL AND attempts < ? AND ended_at >= ? ORDER BY ended_at DESC`,
+      )
+      .bind(account.comp_id, NET780_WATCH_MAX_ATTEMPTS, jstDaysAgo(new Date(startedMs), NET780_WATCH_DAYS))
+      .all<Net780PendingRow>();
 
     const index = buildHighwayIndex(n06Highways);
     const jobState = this.makeTheearthLoginJobState();
@@ -3331,9 +3341,9 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       if (Date.now() - startedMs >= NET780_WATCH_BUDGET_MS) break;
       tried++;
       try {
-        const zip = await this.enqueueScrape(() => this.net780ZipFor(account, jobState, op, tried));
+        const zip = await this.enqueueScrape(() => this.net780ZipFor(account, jobState, op));
         const analysis = analyzeNet780(await net780FilesFromZip(zip), index);
-        await this.saveNet780Analysis(db, account.comp_id, op, JSON.stringify(analysis.ways), JSON.stringify(analysis.origin), null);
+        await this.saveNet780Analysis(db, op.operation_no, JSON.stringify(analysis.ways), JSON.stringify(analysis.origin), null);
       } catch (err) {
         // ログインし直しても切れた = この回は何をやっても同じ。運行のせいではないので回数に数えない
         if (err instanceof VenusSessionExpiredError) {
@@ -3341,16 +3351,19 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
           break;
         }
         failed++;
-        await this.saveNet780Analysis(db, account.comp_id, op, null, null, describeUnknownError(err).slice(0, 300));
+        await this.saveNet780Analysis(db, op.operation_no, null, null, describeUnknownError(err).slice(0, 300));
       }
     }
     console.log(
       JSON.stringify({
         net780_watch: "done",
         comp_id: account.comp_id,
+        expired,
         tried,
         failed,
         remaining: pending.length - tried,
+        remaining_by_day: countByDay(pending.slice(tried)),
+        list_ms: listMs,
         elapsed_ms: Date.now() - startedMs,
         theearth_logins: jobState.logins.length,
         theearth_kicked: jobState.logins.some((l) => l.kicked),
@@ -3358,39 +3371,72 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     );
   }
 
-  /** 1 運行の zip。アーカイブ済みなら R2 から、無ければ theearth から取って保存する。 */
+  /**
+   * 1 運行の zip。アーカイブ済みなら R2 から、無ければ theearth から取って **7 日の期限つき**で保存する。
+   * 運行NO は分かっているので検索はしない (そのため目録に車輌名と乗務員名は入らない)。
+   */
   private async net780ZipFor(
     account: DtakoAccountRaw,
     jobState: { reloginAttempts: number; logins: Array<LoginResult & { at: number }> },
-    op: Net780WatchOperation,
-    index: number,
+    op: Net780PendingRow,
   ): Promise<ArrayBuffer> {
-    const archived = await this.archivedNet780Zip(op.operationNo);
+    const archived = await this.archivedNet780Zip(op.operation_no);
     if (archived) return archived;
-    const item = { opeNo: op.operationNo, startOpe: startOpeFromUnkoNo(op.operationNo) };
-    const got = await this.searchAndArchiveNet780(account, jobState, item, index);
-    if (!got.zip) throw new Error(got.message);
-    return got.zip;
+    const [driverCd1] = JSON.parse(op.driver_cds) as string[];
+    const target = { ...net780DirectTarget(op.operation_no), driverCd1 };
+    const zip = await this.downloadNet780Direct(account, jobState, target);
+    if (!zip) throw new Error("theearth から生データを取れませんでした");
+    const expiresAt = new Date(Date.now() + NET780_WATCH_ZIP_DAYS * 86_400_000).toISOString();
+    const saved = await this.saveNet780ToR2(account.comp_id, [target], zip, expiresAt);
+    if (!saved.ok) throw new Error(`アーカイブの保存に失敗しました (${saved.error})`);
+    return zip;
+  }
+
+  /** 期限の過ぎた NET780 の zip を、R2 の本体・索引、目録の行の順に消す。途中で落ちても行が残るので次の回が続ける。 */
+  private async deleteExpiredNet780Zips(db: D1Database, compId: string, now: string): Promise<number> {
+    const bucket = this.env.DTAKO_R2;
+    if (!bucket) return 0;
+    const paths = net780R2Paths(this.env.NET780_R2_PREFIX || "net780", compId);
+    const { results } = await db
+      .prepare("SELECT operation_no, r2_key FROM dtako_uploads WHERE dataset = 'net780' AND comp_id = ? AND expires_at < ? LIMIT 500")
+      .bind(compId, now)
+      .all<{ operation_no: string; r2_key: string }>();
+    for (const row of results) {
+      await bucket.delete([row.r2_key, paths.indexObject(row.operation_no)]);
+      await db
+        .prepare("DELETE FROM dtako_uploads WHERE dataset = 'net780' AND operation_no = ? AND expires_at < ?")
+        .bind(row.operation_no, now)
+        .run();
+    }
+    return results.length;
+  }
+
+  /** 見つけた運行を「まだ取っていない」として覚える。もう覚えている運行には触らない。 */
+  private async rememberNet780Operations(db: D1Database, compId: string, ops: Net780WatchOperation[]): Promise<void> {
+    for (const op of ops) {
+      await db
+        .prepare(
+          `INSERT INTO net780_analyses (operation_no, comp_id, driver_cds, started_at, ended_at, attempts, updated_at)
+           VALUES (?, ?, ?, ?, ?, 0, ?) ON CONFLICT (operation_no) DO NOTHING`,
+        )
+        .bind(op.operationNo, compId, JSON.stringify(op.driverCds), op.startedAt, op.endedAt, new Date().toISOString())
+        .run();
+    }
   }
 
   private async saveNet780Analysis(
     db: D1Database,
-    compId: string,
-    op: Net780WatchOperation,
+    operationNo: string,
     ways: string | null,
     origin: string | null,
     error: string | null,
   ): Promise<void> {
     await db
       .prepare(
-        `INSERT INTO net780_analyses
-           (operation_no, comp_id, driver_cds, started_at, ended_at, ways, origin, attempts, error, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9)
-         ON CONFLICT (operation_no) DO UPDATE SET
-           driver_cds = ?3, started_at = ?4, ended_at = ?5, ways = ?6, origin = ?7,
-           attempts = attempts + 1, error = ?8, updated_at = ?9`,
+        `UPDATE net780_analyses SET ways = ?, origin = ?, error = ?, attempts = attempts + 1, updated_at = ?
+          WHERE operation_no = ?`,
       )
-      .bind(op.operationNo, compId, JSON.stringify(op.driverCds), op.startedAt, op.endedAt, ways, origin, error, new Date().toISOString())
+      .bind(ways, origin, error, new Date().toISOString(), operationNo)
       .run();
   }
 
@@ -3412,6 +3458,26 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       highway_year: n06Highways.year,
       operations: results.map((r) => ({ ...r, driver_cds: JSON.parse(r.driver_cds), ways: r.ways && JSON.parse(r.ways) })),
     });
+  }
+
+  /** 運行NO から直接選んで (検索せずに) zip を取る。取れない・別の運行の zip なら `null`、session 切れは投げる。 */
+  private async downloadNet780Direct(
+    account: DtakoAccountRaw,
+    jobState: { reloginAttempts: number; logins: Array<LoginResult & { at: number }> },
+    target: Net780DownloadTarget,
+  ): Promise<ArrayBuffer | null> {
+    try {
+      const zip = await retryNet780Download(() =>
+        this.withTheearthLoginSession(account, jobState, (jar) => downloadNet780Zip(jar, [target])),
+      );
+      return net780ZipHasOperation(listZipEntryNames(zip), target.operationNo) ? zip : null;
+    } catch (err) {
+      if (err instanceof VenusSessionExpiredError) throw err;
+      console.log(
+        JSON.stringify({ net780_archive: "direct_failed", comp_id: account.comp_id, ope_no: target.operationNo, error: describeUnknownError(err) }),
+      );
+      return null;
+    }
   }
 
   /** アーカイブ済みの NET780 zip (D1 `dtako_uploads` の単一運行の行 → R2)。無い・読めないときは `null`。 */
@@ -13149,6 +13215,8 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     compId: string,
     targets: Net780DownloadTarget[],
     zipBytes: ArrayBuffer,
+    /** この時刻 (ISO) を過ぎたら消してよい。null = 消さない (`deleteExpiredNet780Zips`) */
+    expiresAt: string | null = null,
   ): Promise<{ ok: true; zipKey: string; dedup: boolean } | { ok: false; error: string }> {
     const bucket = this.env.DTAKO_R2;
     // R2 未 binding の環境ではアーカイブなし (ダウンロード自体は成功させる)
@@ -13177,7 +13245,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
           }),
           { httpMetadata: { contentType: "application/json" } },
         );
-        await this.upsertNet780Catalog(compId, target, zipKey, fetchedAt, targets.length);
+        await this.upsertNet780Catalog(compId, target, zipKey, fetchedAt, targets.length, expiresAt);
       }
       console.log(
         JSON.stringify({ net780_r2: "done", zipKey, operations: targets.length, dedup: !!existing }),
@@ -13210,6 +13278,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     zipKey: string,
     fetchedAt: string,
     operationCount: number,
+    expiresAt: string | null,
   ): Promise<void> {
     const db = this.env.DTAKO_DB;
     if (!db) return;
@@ -13217,8 +13286,8 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       await db
         .prepare(
           `INSERT INTO dtako_uploads
-             (dataset, schema_version, comp_id, vehicle_name, driver_cd1, driver_name1, operation_no, start_datetime, r2_key, uploaded_at, operation_count)
-           VALUES ('net780', '1', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             (dataset, schema_version, comp_id, vehicle_name, driver_cd1, driver_name1, operation_no, start_datetime, r2_key, uploaded_at, operation_count, expires_at)
+           VALUES ('net780', '1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(dataset, operation_no) WHERE operation_no IS NOT NULL DO UPDATE SET
              comp_id = excluded.comp_id,
              vehicle_name = excluded.vehicle_name,
@@ -13227,7 +13296,8 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
              start_datetime = excluded.start_datetime,
              r2_key = excluded.r2_key,
              uploaded_at = excluded.uploaded_at,
-             operation_count = excluded.operation_count`,
+             operation_count = excluded.operation_count,
+             expires_at = excluded.expires_at`,
         )
         .bind(
           compId,
@@ -13239,6 +13309,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
           zipKey,
           fetchedAt,
           operationCount,
+          expiresAt,
         )
         .run();
     } catch (err) {

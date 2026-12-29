@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("cloudflare:workers", () => ({
   DurableObject: class {
@@ -11,6 +14,21 @@ vi.mock("cloudflare:workers", () => ({
   },
 }));
 // 解析の中身は net780-analysis.test.ts が持つ。ここは配線 (運行の一覧 → 取得 → 解析 → 保存) だけ。
+vi.mock("../src/theearth-net780-client", async (orig) => ({
+  ...(await orig<typeof import("../src/theearth-net780-client")>()),
+  downloadNet780Zip: vi.fn(),
+  searchNet780: vi.fn(),
+}));
+// zip の中のフォルダ名の照合は net780-archive.test.ts が持つ
+vi.mock("../src/net780-archive", async (orig) => ({
+  ...(await orig<typeof import("../src/net780-archive")>()),
+  net780ZipHasOperation: vi.fn(() => true),
+  retryNet780Download: vi.fn((attempt: () => Promise<unknown>) => attempt()),
+}));
+vi.mock("../src/operation-zip", async (orig) => ({
+  ...(await orig<typeof import("../src/operation-zip")>()),
+  listZipEntryNames: vi.fn(() => []),
+}));
 vi.mock("../src/net780-analysis", async (orig) => ({
   ...(await orig<typeof import("../src/net780-analysis")>()),
   net780FilesFromZip: vi.fn(async (zip: ArrayBuffer) => {
@@ -21,7 +39,9 @@ vi.mock("../src/net780-analysis", async (orig) => ({
 }));
 
 import { DtakoScraperRelayDO } from "../src/dtako-scraper-relay-do";
+import { net780ZipHasOperation } from "../src/net780-archive";
 import { NET780_WATCH_BUDGET_MS } from "../src/net780-watch";
+import { downloadNet780Zip, searchNet780 } from "../src/theearth-net780-client";
 import { VenusSessionExpiredError } from "../src/theearth-venus-client";
 
 (globalThis as unknown as { WebSocketRequestResponsePair: unknown }).WebSocketRequestResponsePair = class {
@@ -29,24 +49,43 @@ import { VenusSessionExpiredError } from "../src/theearth-venus-client";
 };
 
 const COMP = "00000001";
-const NOW = new Date("2026-01-20T00:00:00Z");
+const NOW = new Date("2026-01-20T00:00:00Z"); // 日本時間 1/20 09:00
 const op = (n: number) => `260118050000000000010${n}`;
-const items = [1, 2, 3].map((n) => ({ unko_no: `${op(n)}1`, driver_cd: 11, departure_at: "2026-01-18 05:00:00", return_at: `2026-01-19 0${n}:00:00` }));
+const item = (n: number, day: string) => ({ unko_no: `${op(n)}1`, driver_cd: 11, departure_at: "2026-01-18 05:00:00", return_at: `${day} 0${n}:00:00` });
+/** 社内の一覧: 1/20 に 3、1/19 に 2、1/17 に 1 */
+const LIST: Record<string, unknown[]> = { "2026-01-20": [item(3, "2026-01-20")], "2026-01-19": [item(2, "2026-01-19")], "2026-01-17": [item(1, "2026-01-17")] };
 
-function setup(zips: Record<string, ArrayBuffer | Error | undefined>, rows: unknown[] = []) {
-  const saved: unknown[][] = [];
-  const db = {
-    prepare: (sql: string) => ({
-      bind: (...v: unknown[]) => ({
-        all: async () => ({ results: rows }),
-        run: async () => {
-          if (sql.startsWith("INSERT")) saved.push(v);
-        },
+const MIGRATIONS = join(__dirname, "../../../migrations");
+/** 実際の migration を当てた SQLite を D1 の形で包む。 */
+function openDb() {
+  const sqlite = new DatabaseSync(":memory:");
+  for (const f of readdirSync(MIGRATIONS).filter((n) => /dtako_uploads|operation_no_unique|add_comp_id|operation_count|net780/.test(n)).sort()) {
+    sqlite.exec(readFileSync(join(MIGRATIONS, f), "utf8"));
+  }
+  const prepare = (sql: string) => {
+    const st = sqlite.prepare(sql);
+    return {
+      bind: (...v: never[]) => ({
+        all: async () => ({ results: st.all(...v) }),
+        first: async () => st.get(...v) ?? null,
+        run: async () => st.run(...v),
       }),
-    }),
+    };
   };
+  return { prepare, all: (sql: string) => sqlite.prepare(sql).all() as Record<string, unknown>[], exec: (sql: string) => sqlite.exec(sql) };
+}
+
+function setup(zips: Record<string, ArrayBuffer | Error | undefined>) {
+  const db = openDb();
+  const bucket = new Map<string, unknown>();
   const env = {
     DTAKO_DB: db,
+    DTAKO_R2: {
+      head: async (k: string) => bucket.get(k) ?? null,
+      get: async (k: string) => (bucket.has(k) ? { arrayBuffer: async () => bucket.get(k) } : null),
+      put: async (k: string, v: unknown) => void bucket.set(k, v),
+      delete: async (keys: string[]) => keys.forEach((k) => bucket.delete(k)),
+    },
     DTAKO_CONFIG_KV: { get: async (k: string) => (k === "dtako_accounts" ? JSON.stringify([{ comp_id: COMP, tenant_id: "t", user_name: "u", user_pass: "p" }]) : null) },
   };
   const waits: Promise<unknown>[] = [];
@@ -56,86 +95,132 @@ function setup(zips: Record<string, ArrayBuffer | Error | undefined>, rows: unkn
     waitUntil: (p: Promise<unknown>) => waits.push(p),
   };
   const relay = new DtakoScraperRelayDO(ctx as never, env as never) as unknown as Record<string, any>;
-  const read = vi.fn(async (_path: string) => Response.json({ items }));
+  const read = vi.fn(async (path: string) => Response.json({ items: LIST[path.slice(-10)] ?? [] }));
   relay.kintaiReaderFor = async () => ({ read });
-  relay.archivedNet780Zip = vi.fn(async (no: string) => (no === op(3) ? new ArrayBuffer(1) : null));
-  relay.searchAndArchiveNet780 = vi.fn(async (_a: unknown, _j: unknown, item: { opeNo: string }) => {
-    const z = zips[item.opeNo];
-    if (z instanceof Error) throw z;
-    return { ope_no: item.opeNo, status: z ? "archived" : "not_found", message: "一覧にありません", zip: z };
+  relay.withTheearthLoginSession = async (_a: unknown, _j: unknown, job: (jar: unknown) => unknown) => job({});
+  vi.mocked(downloadNet780Zip).mockImplementation(async (_jar, [target]) => {
+    const z = zips[target.operationNo];
+    if (z instanceof ArrayBuffer) return z;
+    throw z ?? new Error("HTTP 503");
   });
-  const call = async (body: unknown) => {
+  const call = async (body: unknown = { comp_id: COMP }) => {
     const res: Response = await relay.fetch(new Request("https://relay.internal/cron/net780-watch", { method: "POST", body: JSON.stringify(body) }));
     await Promise.all(waits);
     return res;
   };
-  return { relay, saved, read, call };
+  const rows = () => db.all("SELECT * FROM net780_analyses ORDER BY ended_at DESC");
+  const get = (month: string): Promise<Response> => relay.handleNet780Ways({ compId: COMP }, new URL(`https://x/?month=${month}`));
+  return { db, bucket, read, call, rows, get };
 }
+/** 中身の違う zip (内容のハッシュが保存先になる) */
+const zip = (n: number) => new Uint8Array([n]).buffer;
+const downloads = () => vi.mocked(downloadNet780Zip).mock.calls.map((c) => c[1][0].operationNo);
 
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(console, "log").mockImplementation(() => {});
+});
 afterEach(() => {
   vi.useRealTimers();
-  vi.restoreAllMocks();
+  vi.clearAllMocks();
 });
 
 describe("POST /cron/net780-watch", () => {
-  it("新しい順に取得・解析して保存する。取れない・壊れた運行は理由を残して次へ進む", async () => {
-    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
-    const { relay, saved, read, call } = setup({ [op(2)]: new ArrayBuffer(9) });
-    expect((await call({ comp_id: COMP })).status).toBe(202);
-    expect(read.mock.calls.map((c) => c[0])).toEqual(["/api/kintai/reading-dates?month=2026-01"]);
-    // [運行NO, 会社, 乗務員, 出庫, 帰庫, ways, origin, error, 更新]
-    expect(saved.map((v) => [v[0], v[5] !== null, v[7]])).toEqual([
-      [op(3), true, null],
-      [op(2), false, "Error: 壊れた zip"],
-      [op(1), false, "Error: 一覧にありません"],
+  it("社内の一覧は 1 日ずつ 3 日分だけ読み、新しい順に 取得 → 解析 → 保存する。検索はしない", async () => {
+    const { read, call, rows, bucket, db } = setup({ [op(3)]: zip(3), [op(2)]: new ArrayBuffer(9) });
+    expect((await call()).status).toBe(202);
+    expect(read.mock.calls.map((c) => c[0])).toEqual(["2026-01-20", "2026-01-19", "2026-01-17"].map((d) => `/api/kintai/reading-dates?date=${d}`));
+    expect(downloads()).toEqual([op(3), op(2), op(1)]);
+    expect(searchNet780).not.toHaveBeenCalled();
+    expect(rows()).toMatchObject([
+      { operation_no: op(3), comp_id: COMP, driver_cds: '["11"]', started_at: "2026-01-18 05:00:00", ended_at: "2026-01-20 03:00:00", ways: '[{"button":"専用"}]', origin: '[["運転","a","b"]]', attempts: 1, error: null },
+      { operation_no: op(2), ways: null, attempts: 1, error: "Error: 壊れた zip" },
+      { operation_no: op(1), ways: null, attempts: 1, error: "Error: theearth から生データを取れませんでした" },
     ]);
-    expect(saved[0].slice(1, 7)).toEqual([COMP, '["11"]', "2026-01-18 05:00:00", "2026-01-19 03:00:00", '[{"button":"専用"}]', '[["運転","a","b"]]']);
-    // アーカイブ済みは theearth に取りに行かない
-    expect(relay.searchAndArchiveNet780.mock.calls.map((c: any[]) => c[2].opeNo)).toEqual([op(2), op(1)]);
+    // 取った zip は 7 日の期限つきで目録に載る
+    expect(db.all("SELECT operation_no, driver_cd1, expires_at FROM dtako_uploads ORDER BY operation_no DESC")).toMatchObject([
+      { operation_no: op(3), driver_cd1: "11", expires_at: "2026-01-27T00:00:00.000Z" },
+      { operation_no: op(2) },
+    ]);
+    expect(bucket.size).toBe(4);
   });
 
-  it("ログインし直しても切れたら打ち切り、その運行を失敗に数えない", async () => {
-    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
-    const { saved, call } = setup({ [op(2)]: new VenusSessionExpiredError("切れました") });
-    await call({ comp_id: COMP });
-    expect(saved.map((v) => v[0])).toEqual([op(3)]);
+  it("次の回は残りだけを、保存済みの zip があればそれを使って進める。5 回だめなら止める", async () => {
+    const zips: Record<string, ArrayBuffer> = { [op(3)]: zip(3) };
+    const { call, rows } = setup(zips);
+    await call();
+    zips[op(2)] = zip(2);
+    await call();
+    expect(downloads()).toEqual([op(3), op(2), op(1), op(2), op(1)]);
+    for (let i = 0; i < 5; i++) await call();
+    expect(rows().map((r) => [r.operation_no, r.attempts, r.ways !== null])).toEqual([[op(3), 1, true], [op(2), 2, true], [op(1), 5, false]]);
   });
 
-  it("時間を使い切ったら新しい運行に着手しない", async () => {
-    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
-    const { relay, saved, call } = setup({ [op(2)]: new ArrayBuffer(1), [op(1)]: new ArrayBuffer(1) });
-    relay.archivedNet780Zip = async () => {
-      vi.setSystemTime(NOW.getTime() + NET780_WATCH_BUDGET_MS);
-      return new ArrayBuffer(1);
-    };
-    await call({ comp_id: COMP });
-    expect(saved).toHaveLength(1);
-  });
-
-  it("運行の一覧が読めなければ何も保存しない。知らない会社は 400", async () => {
-    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
-    const err = vi.spyOn(console, "error").mockImplementation(() => {});
-    const { saved, read, call } = setup({});
+  it("社内の一覧が読めない日があっても、覚えている残りは進める", async () => {
+    const zips: Record<string, ArrayBuffer> = {};
+    const { call, read, rows } = setup(zips);
+    await call();
     read.mockResolvedValue(new Response("x", { status: 502 }));
-    await call({ comp_id: COMP });
-    expect(saved).toEqual([]);
-    expect(err.mock.calls.flat().join()).toContain("reading-dates (2026-01) が 502 を返しました");
-    expect((await call({ comp_id: "9" })).status).toBe(400);
+    zips[op(1)] = zip(1);
+    await call();
+    expect(rows().filter((r) => r.ways !== null).map((r) => r.operation_no)).toEqual([op(1)]);
+    expect(vi.mocked(console.error).mock.calls.flat().join()).toContain("reading-dates が 502 を返しました");
+  });
+
+  it("別の運行の zip が返ったら保存しない", async () => {
+    vi.mocked(net780ZipHasOperation).mockReturnValueOnce(false);
+    const { call, rows, bucket } = setup({ [op(3)]: zip(3) });
+    await call();
+    expect(rows()[0]).toMatchObject({ operation_no: op(3), ways: null });
+    expect(bucket.size).toBe(0);
+  });
+
+  it("ログインし直しても切れたら打ち切り、回数に数えない。時間切れなら新しい運行に着手しない", async () => {
+    const lost = setup({ [op(3)]: new VenusSessionExpiredError("切れました") });
+    await lost.call();
+    expect(lost.rows().map((r) => r.attempts)).toEqual([0, 0, 0]);
+
+    const slow = setup({ [op(3)]: zip(3) });
+    vi.mocked(downloadNet780Zip).mockImplementation(async () => {
+      vi.setSystemTime(NOW.getTime() + NET780_WATCH_BUDGET_MS);
+      return zip(3);
+    });
+    await slow.call();
+    expect(slow.rows().map((r) => r.attempts)).toEqual([1, 0, 0]);
+  });
+
+  it("期限の過ぎた zip だけを R2 と目録から消す。解析の結果は残す", async () => {
+    const { call, db, bucket, rows } = setup({ [op(3)]: zip(3) });
+    await call();
+    db.exec(`INSERT INTO dtako_uploads (dataset, comp_id, operation_no, r2_key, uploaded_at, operation_count) VALUES ('net780', '${COMP}', 'kept', 'kept.zip', 't', 1)`);
+    bucket.set("kept.zip", zip(0));
+    vi.setSystemTime(NOW.getTime() + 7 * 86_400_000);
+    await call();
+    expect(db.all("SELECT operation_no FROM dtako_uploads")).toHaveLength(2); // ちょうど 7 日はまだ消さない
+    vi.setSystemTime(NOW.getTime() + 7 * 86_400_000 + 1);
+    await call();
+    expect(db.all("SELECT operation_no FROM dtako_uploads")).toEqual([{ operation_no: "kept" }]);
+    expect([...bucket.keys()]).toEqual(["kept.zip"]);
+    expect(rows().find((r) => r.operation_no === op(3))!.ways).not.toBeNull();
+  });
+
+  it("知らない会社は 400", async () => {
+    expect((await setup({}).call({ comp_id: "9" })).status).toBe(400);
   });
 });
 
 describe("GET /restraint-api/net780-ways", () => {
-  const get = (relay: Record<string, any>, month: string): Promise<Response> =>
-    relay.handleNet780Ways({ compId: COMP }, new URL(`https://x/?month=${month}`));
-  it("判定を JSON に戻して返す。月の形が違えば 400", async () => {
-    const base = { operation_no: op(1), driver_cds: '["11"]', started_at: "s", ended_at: "e", error: null };
-    const { relay } = setup({}, [{ ...base, ways: '[{"button":"専用"}]' }, { ...base, ways: null, error: "x" }]);
-    const body = (await (await get(relay, "2026-01")).json()) as { highway_year: number; operations: unknown[] };
+  it("その月に出庫した運行の判定を JSON に戻して返す。月の形が違えば 400", async () => {
+    const { call, get } = setup({ [op(3)]: zip(3) });
+    await call();
+    const body = (await (await get("2026-01")).json()) as { highway_year: number; operations: unknown[] };
     expect(body.highway_year).toBe(2025);
-    expect(body.operations).toEqual([
-      { ...base, driver_cds: ["11"], ways: [{ button: "専用" }] },
-      { ...base, driver_cds: ["11"], ways: null, error: "x" },
-    ]);
-    expect((await get(relay, "2026-13")).status).toBe(400);
+    expect(body.operations).toHaveLength(3);
+    expect(body.operations).toContainEqual({
+      operation_no: op(3), driver_cds: ["11"], started_at: "2026-01-18 05:00:00", ended_at: "2026-01-20 03:00:00", ways: [{ button: "専用" }], error: null,
+    });
+    expect(((await (await get("2026-02")).json()) as { operations: unknown[] }).operations).toEqual([]);
+    expect((await get("2026-13")).status).toBe(400);
   });
 });

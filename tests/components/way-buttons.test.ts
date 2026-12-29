@@ -32,9 +32,10 @@ describe('/way-buttons', () => {
       operations: [
         { ...op, driver_cds: ['11', '12'], ways: [way('candidate', 98.5), way('ok', 0), way('record', 2)] },
         { ...op, operation_no: '2', driver_cds: ['13'], ways: null, error: '一覧にありません' },
+        { ...op, operation_no: '3', driver_cds: ['13'], ways: null },
       ],
     }))
-    expect(w.find('[data-test="summary"]').text()).toMatch(/調べた運行 1 件 ・ 確認候補 1 回\s*・ 生データを取れていない運行 1 件/)
+    expect(w.find('[data-test="summary"]').text()).toMatch(/調べた運行 1 件 ・ 確認候補 1 回\s*・ これから調べる運行 1 件\s*・ 生データを取れていない運行 1 件/)
     const rows = w.findAll('tbody tr')
     expect(rows).toHaveLength(1)
     expect(rows[0]!.findAll('td').map(td => td.text())).toEqual([
