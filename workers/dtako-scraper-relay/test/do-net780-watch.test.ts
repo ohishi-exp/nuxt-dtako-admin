@@ -360,6 +360,32 @@ describe("PUT /restraint-api/net780-ways/review", () => {
     expect(await reviews(get)).toEqual([]);
   });
 
+  it("「要記憶」と同じ道を走った別の運行は自動で確認済み、道路データに足した道は自動で誤検知。足す前の誤検知は線つきで取り出せる", async () => {
+    const { relay, call, review, get, db } = setup({ [op(3)]: zip(3), [op(2)]: zip(2), [op(1)]: zip(1) });
+    await call();
+    const START = "2026-01-18 06:00:00";
+    const line = (lat: number, lon: number) => [[0, lat, lon, 60], [60, lat, lon + 0.01, 70], [120, lat, lon + 0.02, 70]];
+    const put = (n: number, points: unknown) =>
+      db.exec(`UPDATE net780_analyses SET ways = '${JSON.stringify([{ button: "専用", start: START, verdict: "candidate" }])}',
+        tracks = '${JSON.stringify([{ button: "専用", start: START, points }])}' WHERE operation_no = '${op(n)}'`);
+    const auto = async () =>
+      Object.fromEntries(((await (await get("2026-01")).json()) as any).operations.map((o: any) => [o.operation_no.slice(-1), [o.ways[0].on_road, o.ways[0].auto]]));
+    put(3, line(34, 131));
+    put(2, line(34.0005, 131)); // 同じ道 (約 55m)
+    put(1, [[0, 33.60673, 130.58308, 70]]); // 八木山バイパス
+    expect(await auto()).toEqual({ 1: [true, "false_positive"], 2: [false, null], 3: [false, null] });
+
+    await review({ operation_no: op(3), button: "専用", start: START, status: "remember" });
+    expect(await auto()).toEqual({ 1: [true, "false_positive"], 2: [false, "confirmed"], 3: [false, null] }); // 自分の印では決めない
+
+    for (const n of [1, 2]) await review({ operation_no: op(n), button: "専用", start: START, status: "false_positive", note: "有料" });
+    const res: Response = await relay.fetch(new Request("https://relay.internal/cron/net780-ways/to-add", { method: "POST", body: JSON.stringify({ comp_id: COMP }) }));
+    expect(await res.json()).toEqual({
+      added: 1,
+      pending: [{ operation_no: op(2), button: "専用", start: START, note: "有料", driver_cds: ["11"], points: line(34.0005, 131) }],
+    });
+  });
+
   it("その運行に無い操作 (時刻・ボタンの写し間違い) には付けない", async () => {
     const { call, review, get } = setup({ [op(3)]: zip(3) });
     await call();

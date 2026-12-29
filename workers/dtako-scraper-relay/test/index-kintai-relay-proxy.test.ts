@@ -837,7 +837,7 @@ describe("POST /kintai-relay/net780-ways{,/edits,/review}", () => {
   const send = (path: string, env: RelayWorkerEnv, headers = {}) =>
     worker.fetch(post(`https://relay.internal/kintai-relay/net780-ways${path}`, { comp_id: "1", month: "2026-01" }, headers), env);
 
-  it.each(["", "/edits", "/review"])("%s は DO の同じ名前の口へ、body のまま転送する", async (path) => {
+  it.each(["", "/edits", "/review", "/to-add"])("%s は DO の同じ名前の口へ、body のまま転送する", async (path) => {
     const { env, doFetch } = fakeEnv();
     expect((await send(path, env)).status).toBe(200);
     expect(doFetch.mock.calls[0][0]).toBe(`https://relay.internal/cron/net780-ways${path}`);

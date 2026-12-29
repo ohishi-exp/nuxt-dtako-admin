@@ -188,7 +188,7 @@ import {
 import { pickOnpremUnkoNoFromDayEvents } from "./dtako-day-events-lookup";
 import { pickDayOperationsList } from "./dtako-day-operations-list";
 import { pickOnpremMonthOperations } from "./onprem-month-operations";
-import { analyzeNet780, buildHighwayIndex, net780FilesFromZip, type Net780Analysis } from "./net780-analysis";
+import { analyzeNet780, buildHighwayIndex, net780FilesFromZip, type Net780Analysis, type WayTrack } from "./net780-analysis";
 import {
   countByDay,
   jstDaysAgo,
@@ -202,7 +202,8 @@ import {
 } from "./net780-watch";
 import highways from "./highways.json";
 import { net780Edits, pickOperationEvents } from "./net780-edits";
-import { parseNet780Review } from "./net780-review";
+import { markWays, touchesHighway } from "./net780-remember";
+import { parseNet780Review, type Net780Review } from "./net780-review";
 import {
   annotateFoldStaleness,
   clearRunningPointer,
@@ -1478,7 +1479,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
     // 「専用・高速ボタンの確認」を MCP から読む・印を付ける。認証は index.ts の /kintai-relay/net780-ways* 側
     // (X-Alc-Proxy-Secret)。
-    if (/^\/cron\/net780-ways(\/edits|\/review)?$/.test(url.pathname) && request.method === "POST") {
+    if (/^\/cron\/net780-ways(\/edits|\/review|\/to-add)?$/.test(url.pathname) && request.method === "POST") {
       return this.handleCronNet780Ways(request, url);
     }
     // スクレイプ失敗の原本 (`{DTAKO_SCRAPE_R2_PREFIX}-errors/`) を**読むだけ**の 2 口
@@ -3500,11 +3501,11 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     if (!db) return dvrJsonError(503, "DTAKO_DB の binding がありません");
     const { results } = await db
       .prepare(
-        `SELECT operation_no, driver_cds, started_at, ended_at, ways, error FROM net780_analyses
+        `SELECT operation_no, driver_cds, started_at, ended_at, ways, tracks, error FROM net780_analyses
           WHERE comp_id = ? AND started_at >= ? AND started_at < ? ORDER BY started_at DESC`,
       )
       .bind(record.compId, `${month}-01`, `${month}-32`)
-      .all<{ operation_no: string; driver_cds: string; started_at: string; ended_at: string; ways: string | null; error: string | null }>();
+      .all<{ operation_no: string; driver_cds: string; started_at: string; ended_at: string; ways: string | null; tracks: string | null; error: string | null }>();
     const { results: reviews } = await db
       .prepare(
         `SELECT operation_no, button, start, status, note, reviewed_by, reviewed_at FROM net780_way_reviews
@@ -3513,11 +3514,46 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       )
       .bind(record.compId, record.compId, `${month}-01`, `${month}-32`)
       .all();
+    const roads = await this.reviewedTracks(record.compId, "remember");
+    const index = buildHighwayIndex(highways);
+    const onRoad = (points: WayTrack["points"]) => touchesHighway(points, index);
     return Response.json({
       month,
       highway_year: highways.year,
       reviews,
-      operations: results.map((r) => ({ ...r, driver_cds: JSON.parse(r.driver_cds), ways: r.ways && JSON.parse(r.ways) })),
+      operations: results.map(({ tracks, ...r }) => ({
+        ...r,
+        driver_cds: JSON.parse(r.driver_cds),
+        ways: r.ways && markWays(JSON.parse(r.ways), JSON.parse(tracks ?? "[]"), onRoad, roads.filter((road) => road.operationNo !== r.operation_no)),
+      })),
+    });
+  }
+
+  /** 人が `status` の印を付けた候補の線 (全部の月)。 */
+  private async reviewedTracks(compId: string, status: Net780Review["status"]) {
+    const { results } = await this.env
+      .DTAKO_DB!.prepare(
+        `SELECT r.operation_no, r.button, r.start, r.note, a.driver_cds, a.tracks FROM net780_way_reviews r
+           JOIN net780_analyses a ON a.comp_id = r.comp_id AND a.operation_no = r.operation_no
+          WHERE r.comp_id = ? AND r.status = ? AND a.tracks IS NOT NULL ORDER BY r.start`,
+      )
+      .bind(compId, status)
+      .all<{ operation_no: string; button: string; start: string; note: string; driver_cds: string; tracks: string }>();
+    return results.flatMap(({ tracks, ...r }) => {
+      const track = (JSON.parse(tracks) as WayTrack[]).find((t) => t.button === r.button && t.start === r.start);
+      return track ? [{ ...r, operationNo: r.operation_no, points: track.points }] : [];
+    });
+  }
+
+  /** 誤検知のうち、道路データにまだ足していない道 (線つき) と、もう足した件数。足す作業 (`scripts/highways/`) の材料。 */
+  private async handleNet780WaysToAdd(record: TheearthSessionRecord): Promise<Response> {
+    if (!this.env.DTAKO_DB) return dvrJsonError(503, "DTAKO_DB の binding がありません");
+    const index = buildHighwayIndex(highways);
+    const all = await this.reviewedTracks(record.compId, "false_positive");
+    const pending = all.filter((t) => !touchesHighway(t.points, index));
+    return Response.json({
+      added: all.length - pending.length,
+      pending: pending.map(({ operationNo: _, driver_cds, ...t }) => ({ ...t, driver_cds: JSON.parse(driver_cds) })),
     });
   }
 
@@ -3555,13 +3591,14 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
   }
 
-  /** POST /cron/net780-ways{,/edits,/review} — MCP から。画面と同じ処理に、body の引数を渡すだけ。 */
+  /** POST /cron/net780-ways{,/edits,/review,/to-add} — MCP から。画面と同じ処理に、body の引数を渡すだけ。 */
   private async handleCronNet780Ways(request: Request, url: URL): Promise<Response> {
     const body = (await request.json()) as Record<string, unknown> & { comp_id: string };
     const record = { compId: body.comp_id, viewerEmail: "MCP" } as TheearthSessionRecord;
     if (url.pathname.endsWith("/review")) {
       return this.handleNet780WayReview(record, new Request(url, { method: "PUT", body: JSON.stringify(body) }));
     }
+    if (url.pathname.endsWith("/to-add")) return this.handleNet780WaysToAdd(record);
     for (const key of ["month", "operation_no"]) url.searchParams.set(key, String(body[key] ?? ""));
     return url.pathname.endsWith("/edits") ? this.handleNet780WayEdits(record, url) : this.handleNet780Ways(record, url);
   }

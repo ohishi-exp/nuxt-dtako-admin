@@ -4222,6 +4222,8 @@ interface WayButtonsResponse {
       off_route_over_secs: number;
       lat: number | null;
       lon: number | null;
+      on_road?: boolean;
+      auto?: "false_positive" | "confirmed" | null;
     }> | null;
   }>;
   reviews: Array<{ operation_no: string; button: string; start: string; status: string; note: string }>;
@@ -4236,7 +4238,9 @@ export const getWayButtonsTool = {
     "候補ごとに operation_no・driver_cds (乗務員CD)・button・start・end・start_kmh (押した時の速度)・max_kmh・" +
     "over_secs (65km/h 超の秒数)・lat/lon (押した場所)・mark・note を返す。" +
     "mark は open (未確認) / confirmed (確認済み = 見て問題なし) / false_positive (誤検知) / " +
-    "remember (要記憶 = 65km/h 超がありえない一般道) / ignore (無視)。印の無い北海道の候補は ignore になる (画面と同じ)。" +
+    "remember (要記憶 = 65km/h 超がありえない一般道) / ignore (無視)。人の印が無い候補も、道路データに足した道なら " +
+    "false_positive、「要記憶」と同じ道なら confirmed、北海道なら ignore に自動で入る (画面と同じ。marked_by_human が false)。" +
+    "on_road は今の道路データに載っている道か。" +
     "counts は絞り込む前の区分ごとの件数、pending_operations はまだ判定できていない運行の数。読むだけ。",
   inputSchema: getWayButtonsArgs,
   execute: async (env: Env, { mark, ...body }: z.infer<typeof getWayButtonsArgs>) => {
@@ -4246,14 +4250,15 @@ export const getWayButtonsTool = {
     const all = res.operations.flatMap((op) =>
       (op.ways ?? [])
         .filter((w) => w.verdict === "candidate")
-        .map(({ verdict: _, off_route_over_secs, ...w }) => {
+        .map(({ verdict: _, off_route_over_secs, auto, ...w }) => {
           const review = reviews.get(key(op.operation_no, w));
           return {
             operation_no: op.operation_no,
             driver_cds: op.driver_cds,
             ...w,
             over_secs: off_route_over_secs,
-            mark: review?.status ?? (inHokkaido(w) ? "ignore" : "open"),
+            mark: review?.status ?? auto ?? (inHokkaido(w) ? "ignore" : "open"),
+            marked_by_human: !!review,
             note: review?.note ?? "",
           };
         }),
@@ -4319,7 +4324,24 @@ export const setWayButtonMarkTool = {
     await callRelay(env, "/kintai-relay/net780-ways/review", args),
 };
 
+const getWayButtonRoadsToAddArgs = z.object({ comp_id: wayCompId }).strict();
+
+export const getWayButtonRoadsToAddTool = {
+  name: "get_way_button_roads_to_add",
+  description:
+    "人が「誤検知」を付けた候補のうち、道路データ (nuxt-dtako-admin の highways.json) に**まだ足していない道**だけを、" +
+    "走った線つきで全部の月から取り出す。added はもう取り込み済みの件数。" +
+    "points は [押してからの秒, 緯度, 経度, 前の点からの最高速度 km/h] で約 1 分に 1 点 (間の直線は走った道ではない)。" +
+    "使い方: 線がどの道かを地図 (OpenStreetMap 等) で確かめ、「専用」「高速」で走ってよい道なら道路データに足す。" +
+    "配信されると、その道の候補は自動で取り込み済みに移る (印を変える必要は無い)。" +
+    "普通の一般道だったら足さず、印が合っているかをユーザーに聞く。読むだけ。",
+  inputSchema: getWayButtonRoadsToAddArgs,
+  execute: async (env: Env, args: z.infer<typeof getWayButtonRoadsToAddArgs>) =>
+    await callRelay(env, "/kintai-relay/net780-ways/to-add", args),
+};
+
 export const ALL_TOOLS: ToolEntry<z.ZodTypeAny>[] = [
+  getWayButtonRoadsToAddTool as unknown as ToolEntry<z.ZodTypeAny>,
   getWayButtonsTool as unknown as ToolEntry<z.ZodTypeAny>,
   getWayButtonEditsTool as unknown as ToolEntry<z.ZodTypeAny>,
   setWayButtonMarkTool as unknown as ToolEntry<z.ZodTypeAny>,

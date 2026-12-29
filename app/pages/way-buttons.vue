@@ -20,6 +20,10 @@ interface WayUse {
   off_route_over_secs: number
   lat: number | null
   lon: number | null
+  /** 今の道路データに載っている道か (判定の後で足した道なら true) */
+  on_road?: boolean
+  /** 人の印が無いときの区分。足した道 = 誤検知、「要記憶」と同じ道 = 確認済み (relay `net780-remember.ts`) */
+  auto?: 'false_positive' | 'confirmed' | null
 }
 interface WayOperation {
   operation_no: string
@@ -73,7 +77,14 @@ const tab = ref<(typeof TABS)[number]['key']>('open')
 /** 北海道 (青森の下北半島は除く。relay の `net780-review.ts` の `inHokkaido` と同じ)。一般道でも 65km/h を超えて流れるので、印が無くても「無視」に入れる。 */
 const inHokkaido = ({ lat, lon }: WayUse) => lat !== null && lon !== null && (lat > 41.56 || (lat > 41.35 && lon < 140.8))
 /** 今の区分。人が付けた印が先 */
-const statusOf = ({ way, review }: Candidate): (typeof TABS)[number]['key'] => review?.status ?? (inHokkaido(way) ? 'ignore' : 'open')
+const statusOf = ({ way, review }: Candidate): (typeof TABS)[number]['key'] => review?.status ?? way.auto ?? (inHokkaido(way) ? 'ignore' : 'open')
+/** 印が無いのに未確認でない理由 */
+function autoReason({ way, review }: Pick<Candidate, 'way' | 'review'>): string {
+  if (review) return ''
+  if (way.auto === 'confirmed') return '「要記憶」と同じ道のため自動'
+  if (way.auto === 'false_positive') return '道路データに足した道のため自動'
+  return inHokkaido(way) ? '北海道のため自動' : ''
+}
 const inTab = (key: string) => candidates.value.filter(c => statusOf(c) === key)
 const shown = computed(() => inTab(tab.value))
 
@@ -91,6 +102,7 @@ async function saveReview(c: Candidate, status: ReviewStatus | null, note: strin
       method: 'PUT', headers: viewerHeaders(), body: { ...target, status, note },
     })
     const rest = data.value!.reviews.filter(r => r !== c.review)
+    if (status === 'remember' || c.review?.status === 'remember') roadsChanged = true
     data.value!.reviews = review ? [...rest, review] : rest
     return true
   }
@@ -101,6 +113,18 @@ async function saveReview(c: Candidate, status: ReviewStatus | null, note: strin
   finally {
     savingKey.value = null
   }
+}
+
+/** 「要記憶」を付け外しすると、ほかの候補の自動の区分も変わる。操作の邪魔をしないよう、モーダルを閉じてから読み直す。 */
+let roadsChanged = false
+async function refreshAuto() {
+  if (!roadsChanged || at.value >= 0 || savingKey.value !== null || !data.value) return
+  roadsChanged = false
+  const before = data.value.reviews
+  const res = await fetchWays(data.value.month).catch(() => null)
+  // 読んでいる間に印を付けた・別の月に変えたら、古い結果で上書きしない
+  if (res && data.value?.reviews === before) data.value = res
+  else roadsChanged = true
 }
 
 async function editNote(c: Candidate): Promise<boolean> {
@@ -131,6 +155,7 @@ const ACTIONS: Action[] = [
 /** 経路のモーダルで順に見る候補。開いた時の並びで固定する (印を付けた候補が一覧から消えても ↑ で戻れるように)。 */
 const queue = ref<string[]>([])
 const at = ref(-1)
+watch([at, savingKey], refreshAuto)
 const opened = computed(() => candidates.value.find(c => keyOf(c) === queue.value[at.value]) ?? null)
 
 /** 並びの先で最初に出てくる、今と別の運行 */
@@ -239,16 +264,15 @@ async function run() {
   }
 }
 
+const fetchWays = (m: string) => $fetch<WaysResponse>('/restraint-api/net780-ways', { query: { month: m }, headers: viewerHeaders() })
+
 async function load() {
   loading.value = true
   loadError.value = null
   data.value = null
   at.value = -1
   try {
-    data.value = await $fetch<WaysResponse>('/restraint-api/net780-ways', {
-      query: { month: month.value },
-      headers: viewerHeaders(),
-    })
+    data.value = await fetchWays(month.value)
   }
   catch (e) {
     loadError.value = describeCaughtError(e, 'もう一度「表示」を押してください')
@@ -273,7 +297,7 @@ onMounted(() => {
     <p class="text-sm text-gray-500 dark:text-gray-400 mb-4">
       「専用」「高速」を押してから切るまで一度も自動車専用道に乗らず、65km/h (一般道の警告の設定値) を 5 秒以上超えた操作の一覧です。
       手前で押した・降りた後に切り忘れた操作は出ません。
-      終わった運行を 6 時間ごとに調べて足しています。北海道で押した操作は、はじめから「無視」に入ります。
+      終わった運行を 6 時間ごとに調べて足しています。北海道で押した操作は「無視」に、「要記憶」を付けた道と同じ道の操作は「確認済み」に、はじめから入ります。
     </p>
 
     <div class="flex items-end gap-3 mb-4">
@@ -323,6 +347,9 @@ onMounted(() => {
           {{ t.label }} ({{ inTab(t.key).length }})
         </UButton>
       </div>
+      <p v-if="tab === 'false_positive'" class="text-sm text-gray-500 mb-3" data-test="to-add">
+        道路データに足す前 {{ shown.filter(c => !c.way.on_road).length }} 回 ・ 取り込み済み {{ shown.filter(c => c.way.on_road).length }} 回
+      </p>
       <p v-if="saveError" class="text-sm text-red-600 dark:text-red-400 mb-3" data-test="save-error">
         {{ saveError }}
       </p>
@@ -389,6 +416,10 @@ onMounted(() => {
                 <p v-if="review" class="text-xs text-gray-500 whitespace-normal" data-test="review">
                   {{ review.note }}
                   ({{ review.reviewed_by ?? '不明' }} {{ new Date(review.reviewed_at).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }) }})
+                  <span v-if="review.status === 'false_positive'">{{ way.on_road ? '取り込み済み' : '道路データに足す前' }}</span>
+                </p>
+                <p v-else-if="autoReason({ way, review })" class="text-xs text-gray-500" data-test="auto">
+                  {{ autoReason({ way, review }) }}
                 </p>
               </td>
             </tr>
@@ -450,7 +481,7 @@ onMounted(() => {
         >
           <kbd class="font-bold">{{ a.key }}</kbd> {{ a.label }}
         </UButton>
-        <span class="text-sm" data-test="opened-review">{{ TABS.find(t => t.key === statusOf(opened!))!.label }}{{ !opened.review && statusOf(opened) === 'ignore' ? ' (北海道のため自動)' : '' }} {{ opened.review?.note }}</span>
+        <span class="text-sm" data-test="opened-review">{{ TABS.find(t => t.key === statusOf(opened!))!.label }}{{ autoReason(opened) && ` (${autoReason(opened)})` }} {{ opened.review?.note }}</span>
         <span v-if="saveError" class="text-sm text-red-600 dark:text-red-400" data-test="opened-error">{{ saveError }}</span>
       </div>
       <div class="px-3 pb-2 text-sm" data-test="edits">

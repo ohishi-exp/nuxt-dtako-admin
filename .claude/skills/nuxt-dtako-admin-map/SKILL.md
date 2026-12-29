@@ -1708,8 +1708,12 @@ autofill の手がかりとして要る。
 - 人が付ける印 (確認済み・誤検知・要記憶・無視・メモ。要記憶 = 65km/h 超がありえない一般道。北海道は印が無くても画面が「無視」に入れる。**将来の自動の仕分けの正解データ**) は D1 `net780_way_reviews` (`PUT /restraint-api/net780-ways/review`)。判定とは別の表なので、判定し直しても残る
 - 画面の「経路」は `WayButtonTrack.vue` が R2 の zip から `EventSpeedMapPanel` をモーダルで出す (`limit` = 65km/h を超えたかの 2 色)。↑↓ で前後の候補、A/S/D/F で印、G でメモ、H で未確認に戻す (zip は 7 日で消えるので、その後は出ない)
 - 結果は D1 `net780_analyses`。`ways` = 判定、`tracks` = 候補の線だけ (約 1 分に 1 点。zip が消えても残る。NULL の行は次の回で入れ直す)、`origin` = 車載器の元の時刻 。モーダルを開くと `GET …/net780-ways/edits` が社内のデジタコの今のイベントをその運行の日だけ読み、差 (ボタンの時刻・種類、動いているのに休憩・休息) を出す (`net780-edits.ts`)
+- **印の無い候補の自動の区分** (`net780-remember.ts` の `markWays`、一覧を読むたびに計算・保存しない): 判定の後で道路データに足した道 → 誤検知、
+  別の運行の「要記憶」と同じ道 (100m 以内・65km/h 超の点の半分以上) → 確認済み、北海道 → 無視 (画面と MCP)。人の印が先
+- **誤検知 → 道路データに足す流れ**: 人は誤検知を付けるだけ。MCP `get_way_button_roads_to_add` が、まだ足していない道だけを線つきで全部の月から出す
+  (「足したか」は今の `highways.json` に線が乗るかで分けるので、記録は要らない)。どの道かを AI が確かめて足し、配信すると取り込み済みに移る
 - MCP (kyuyo-mcp) は `get_way_buttons` (一覧)・`get_way_button_edits` (編集の差)・`set_way_button_mark` (印、`mcp.write`)。
-  relay の `POST /kintai-relay/net780-ways{,/edits,/review}` → DO `/cron/net780-ways*` で、画面と同じ処理を呼ぶ
+  relay の `POST /kintai-relay/net780-ways{,/edits,/review,/to-add}` → DO `/cron/net780-ways*` で、画面と同じ処理を呼ぶ
 - `.spd` の読み方は relay (`net780-spd.ts`) と画面の wasm (`ohishi-exp/net780-wasm` の `core/src/spd.rs`、`vendor/` に手で写す) の 2 か所。片方を変えたらもう片方も
 
 ## Cron (VPS / GCE cron の Worker 移行)
