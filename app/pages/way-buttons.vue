@@ -108,7 +108,7 @@ async function editNote(c: Candidate): Promise<boolean> {
   return note !== null && saveReview(c, c.review!.status, note)
 }
 
-/** 印を付けるキー。押したら次の候補へ進む。 */
+/** 印を付けるキー。押したら次の候補へ進み、最後の候補なら閉じる。 */
 const MARK_KEYS: Record<ReviewStatus, string> = { confirmed: 'A', false_positive: 'S', remember: 'D', ignore: 'F' }
 interface Action {
   key: string
@@ -133,6 +133,9 @@ const queue = ref<string[]>([])
 const at = ref(-1)
 const opened = computed(() => candidates.value.find(c => keyOf(c) === queue.value[at.value]) ?? null)
 
+/** 並びの先で最初に出てくる、今と別の運行 */
+const nextOperationNo = computed(() => queue.value.slice(at.value + 1).map(k => k.slice(0, k.indexOf('-'))).find(no => no !== opened.value?.op.operation_no))
+
 function openTrack(c: Candidate) {
   queue.value = shown.value.map(keyOf)
   at.value = queue.value.indexOf(keyOf(c))
@@ -146,7 +149,10 @@ async function act(c: Candidate, action: Action) {
   if (savingKey.value !== null || !action.usable(c.review)) return
   const from = at.value
   // 保存を待つ間に ↑↓ で動いていたら、そこから更に進めない
-  if (await action.run(c) && action.status && from >= 0 && at.value === from) move(1)
+  if (!await action.run(c) || !action.status || from < 0 || at.value !== from) return
+  // 最後の候補なら、見終わったので閉じる
+  if (from === queue.value.length - 1) at.value = -1
+  else move(1)
 }
 
 /** モーダルを開いている間だけ効く。`code` で見るのは、日本語入力がオンでも効かせるため。 */
@@ -164,6 +170,37 @@ function onKeydown(e: KeyboardEvent) {
 }
 onMounted(() => window.addEventListener('keydown', onKeydown, true))
 onUnmounted(() => window.removeEventListener('keydown', onKeydown, true))
+
+type Span = [name: string, start: string, end: string]
+/** 車載器の元の記録と、社内のデジタコの今の行との差 (relay `net780-edits.ts`) */
+interface WayEdit { kind: 'changed' | 'added' | 'removed' | 'moving', origin: Span | null, now: Span | null, moving_secs?: number }
+/** 比べ終わった運行。文字列 = 比べられなかった理由。社内の DB が重いので、同じ運行は 1 回しか読まない */
+const edits = ref(new Map<string, WayEdit[] | string>())
+/** ↑↓ で通り過ぎた運行は読まない */
+const EDITS_DELAY_MS = 1000
+let editsTimer: ReturnType<typeof setTimeout> | undefined
+watch(() => opened.value?.op.operation_no, (no) => {
+  clearTimeout(editsTimer)
+  if (no && !Array.isArray(edits.value.get(no))) editsTimer = setTimeout(loadEdits, EDITS_DELAY_MS, no)
+})
+onUnmounted(() => clearTimeout(editsTimer))
+async function loadEdits(operationNo: string) {
+  try {
+    const res = await $fetch<{ edits: WayEdit[] }>('/restraint-api/net780-ways/edits', { query: { operation_no: operationNo }, headers: viewerHeaders() })
+    edits.value.set(operationNo, res.edits)
+  }
+  catch (e) {
+    edits.value.set(operationNo, describeCaughtError(e, '開き直すともう一度比べます'))
+  }
+}
+const openedEdits = computed(() => opened.value && edits.value.get(opened.value.op.operation_no))
+function editText({ kind, origin, now, moving_secs: secs }: WayEdit): string {
+  const text = ([name, start, end]: Span) => `「${name}」${start.slice(5)} 〜 ${end.slice(5)}`
+  if (kind === 'changed') return `${text(origin!)} → ${text(now!)}`
+  if (kind === 'removed') return `${text(origin!)} が消えている`
+  if (kind === 'added') return `${text(now!)} は車載器の記録に無い`
+  return `${text(now!)} の間に ${duration(secs!)} 動いている`
+}
 
 const analyzed = computed(() => data.value?.operations.filter(o => o.ways).length ?? 0)
 const waiting = computed(() => data.value?.operations.filter(o => !o.ways && !o.error).length ?? 0)
@@ -382,6 +419,7 @@ onMounted(() => {
       :operation-no="opened.op.operation_no"
       :start="opened.way.start"
       :end="opened.way.end"
+      :next-operation-no="nextOperationNo"
       @close="at = -1"
     >
       <template #header>
@@ -414,6 +452,19 @@ onMounted(() => {
         </UButton>
         <span class="text-sm" data-test="opened-review">{{ TABS.find(t => t.key === statusOf(opened!))!.label }}{{ !opened.review && statusOf(opened) === 'ignore' ? ' (北海道のため自動)' : '' }} {{ opened.review?.note }}</span>
         <span v-if="saveError" class="text-sm text-red-600 dark:text-red-400" data-test="opened-error">{{ saveError }}</span>
+      </div>
+      <div class="px-3 pb-2 text-sm" data-test="edits">
+        <span v-if="!openedEdits" class="text-gray-500">後からの編集: 確認中…</span>
+        <span v-else-if="typeof openedEdits === 'string'" class="text-gray-500">後からの編集: 比べられませんでした ({{ openedEdits }})</span>
+        <span v-else-if="!openedEdits.length" class="text-gray-500">後からの編集: 見つかりません (この運行のボタンと休憩・休息)</span>
+        <template v-else>
+          <span class="font-bold text-amber-600 dark:text-amber-400">後からの編集らしい所: {{ openedEdits.length }} 件 (この運行全体)</span>
+          <ul class="max-h-28 overflow-y-auto">
+            <li v-for="(e, i) in openedEdits" :key="i">
+              {{ editText(e) }}
+            </li>
+          </ul>
+        </template>
       </div>
     </WayButtonTrack>
   </div>

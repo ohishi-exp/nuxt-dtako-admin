@@ -169,7 +169,7 @@ async function redraw() {
   void listener
 }
 
-watch(() => props.segments, redraw, { deep: true })
+watch(() => props.segments, redraw)
 
 watch(() => props.status, (s) => {
   if (s === 'ready') redraw()

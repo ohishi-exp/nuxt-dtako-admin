@@ -201,6 +201,7 @@ import {
   pickWatchOperations,
 } from "./net780-watch";
 import highways from "./highways.json";
+import { net780Edits, pickOperationEvents } from "./net780-edits";
 import { parseNet780Review } from "./net780-review";
 import {
   annotateFoldStaleness,
@@ -994,6 +995,7 @@ const KINTAI_SINGLE_COMP_PATHS = new Set([
   "/restraint-api/net780-ways",
   "/restraint-api/net780-ways/run",
   "/restraint-api/net780-ways/review",
+  "/restraint-api/net780-ways/edits",
   // 上の口の写し (R2)
   "/restraint-api/kintai/archive",
   "/restraint-api/kintai/diff-cache",
@@ -3512,6 +3514,40 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       reviews,
       operations: results.map((r) => ({ ...r, driver_cds: JSON.parse(r.driver_cds), ways: r.ways && JSON.parse(r.ways) })),
     });
+  }
+
+  /**
+   * GET /restraint-api/net780-ways/edits?operation_no= — 車載器の元の記録と、社内のデジタコの今のイベントの差
+   * (`net780-edits.ts`)。読むだけ。**社内の DB は重いので、この運行の日を 1 日ずつ順に読む** (並べない)。
+   */
+  private async handleNet780WayEdits(record: TheearthSessionRecord, url: URL): Promise<Response> {
+    const operationNo = url.searchParams.get("operation_no") ?? "";
+    if (!/^\d{22}$/.test(operationNo)) return dvrJsonError(400, "operation_no は 22 桁の運行NO です");
+    const db = this.env.DTAKO_DB;
+    if (!db) return dvrJsonError(503, "DTAKO_DB の binding がありません");
+    const op = await db
+      .prepare("SELECT driver_cds, started_at, ended_at, origin FROM net780_analyses WHERE comp_id = ? AND operation_no = ? AND origin IS NOT NULL")
+      .bind(record.compId, operationNo)
+      .first<{ driver_cds: string; started_at: string; ended_at: string; origin: string }>();
+    if (!op) return dvrJsonError(404, "この運行はまだ調べていません");
+    const reader = await this.kintaiReaderFor(record.compId);
+    if (!reader) return dvrJsonError(503, KINTAI_WORKER_UNAVAILABLE);
+    const [driver] = JSON.parse(op.driver_cds) as string[];
+    try {
+      const events: ReturnType<typeof pickOperationEvents> = [];
+      const last = op.ended_at.slice(0, 10);
+      for (let day = op.started_at.slice(0, 10); day <= last; day = new Date(Date.parse(day) + 86_400_000).toISOString().slice(0, 10)) {
+        const res = await reader.read(`/api/kintai/day-events?${new URLSearchParams({ driver, date: day })}`);
+        if (!res.ok) throw new Error(`day-events が ${res.status} を返しました`);
+        events.push(...pickOperationEvents(await res.json(), operationNo, day));
+      }
+      // 1 行も無いのは「全部消した」ではなく、乗務員の付け替えなどで見つけられていない
+      if (!events.length) return dvrJsonError(404, "社内のデジタコに、この運行の行が見つかりません");
+      return Response.json({ operation_no: operationNo, edits: net780Edits(JSON.parse(op.origin), events) });
+    } catch (err) {
+      console.error(JSON.stringify({ net780_way_edits: "error", error: describeUnknownError(err) }));
+      return dvrJsonError(502, "社内のデジタコの今のイベントを読めませんでした");
+    }
   }
 
   /** PUT /restraint-api/net780-ways/review — 確認候補に印 (確認済み・誤検知) とメモを付ける・直す・外す。 */
@@ -6567,6 +6603,9 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
     if (url.pathname === "/restraint-api/net780-ways" && request.method === "GET") {
       return this.handleNet780Ways(record!, url);
+    }
+    if (url.pathname === "/restraint-api/net780-ways/edits" && request.method === "GET") {
+      return this.handleNet780WayEdits(record!, url);
     }
     if (url.pathname === "/restraint-api/net780-ways/review" && request.method === "PUT") {
       return this.handleNet780WayReview(record!, request);

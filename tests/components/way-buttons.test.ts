@@ -19,7 +19,7 @@ const op = { operation_no: '2601050500000000000101', started_at: '2026-01-05 05:
 
 async function open(fetch: (url?: string, opts?: { body?: unknown }) => Promise<unknown>) {
   vi.stubGlobal('$fetch', vi.fn(fetch))
-  const w = mount(WayButtonsPage, { global: { stubs: { ...NUXT_UI_PAGE_STUBS, WayButtonTrack: { props: ['operationNo', 'start', 'end'], template: '<div><div data-test="panel" @click="$emit(\'close\')">{{ operationNo }} {{ start }} {{ end }}</div><slot name="header" /><slot /></div>' }, UInput: { props: ['modelValue', 'type'], emits: ['update:modelValue'], template: '<input :type="type" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)">' }, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } } })
+  const w = mount(WayButtonsPage, { global: { stubs: { ...NUXT_UI_PAGE_STUBS, WayButtonTrack: { props: ['operationNo', 'start', 'end', 'nextOperationNo'], template: '<div :data-next="nextOperationNo"><div data-test="panel" @click="$emit(\'close\')">{{ operationNo }} {{ start }} {{ end }}</div><slot name="header" /><slot /></div>' }, UInput: { props: ['modelValue', 'type'], emits: ['update:modelValue'], template: '<input :type="type" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)">' }, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } } })
   await flushPromises()
   return w
 }
@@ -148,6 +148,7 @@ describe('/way-buttons', () => {
     expect(now()).toBe('1 / 3山田 太郎2026-01-05 09:01:40 〜 09:03:40「専用」最高 80 km/h65km/h 超 9秒 未確認')
     await key('ArrowUp')
     expect(now()).toContain('1 / 3')
+    expect(w.find('[data-next]').attributes('data-next')).toBe('2')
     await key('ArrowDown')
     expect(w.find('[data-test="panel"]').text()).toMatch(/^2 /)
     // 押しっぱなし・Ctrl+A・未確認へのメモ (印がまだ無い) では動かない
@@ -175,7 +176,8 @@ describe('/way-buttons', () => {
     expect(now()).toMatch(/^2 \/ 3.*未確認$/)
     await key('KeyA')
     await key('KeyD')
-    expect(now()).toMatch(/^3 \/ 3.*要記憶$/)
+    // 最後の候補に付けたら閉じる
+    expect(w.find('[data-test="opened"]').exists()).toBe(false)
     expect(sent).toEqual([['2', 'false_positive', ''], ['2', 'false_positive', '西名阪'], ['2', null, ''], ['2', 'confirmed', ''], ['3', 'remember', '']])
     w.unmount()
   })
@@ -194,6 +196,51 @@ describe('/way-buttons', () => {
     await flushPromises()
     expect([count('confirmed'), count('ignore')]).toEqual(['1', '1'])
     w.unmount()
+  })
+
+  it('モーダルに 1 秒とどまった運行だけ、後からの編集を比べて出す。比べ終えた運行は読み直さず、失敗は開き直すと読み直す', async () => {
+    vi.useFakeTimers()
+    const read: string[] = []
+    const s = (name: string, a: string, b: string) => [name, `2026-01-05 ${a}`, `2026-01-05 ${b}`]
+    const answers: Record<string, unknown[]> = {
+      1: [
+        { kind: 'changed', origin: s('専用', '09:00:00', '09:30:00'), now: s('高速', '09:00:00', '09:30:00') },
+        { kind: 'removed', origin: s('降し', '10:00:00', '10:10:00'), now: null },
+        { kind: 'added', origin: null, now: s('積み', '11:00:00', '11:10:00') },
+        { kind: 'moving', origin: null, now: s('休憩', '12:00:00', '13:00:00'), moving_secs: 600 },
+      ],
+      3: [],
+    }
+    const w = await open(async (url?: string, opts?: { query?: any }) => {
+      if (!url!.endsWith('/edits')) return { month: '2026-01', highway_year: 2025, reviews: [], operations: ['1', '2', '3', '4'].map(operation_no => ({ ...op, operation_no, driver_cds: ['11'], ways: [way('candidate', 9)] })) }
+      const no = opts!.query.operation_no as string
+      read.push(no)
+      if (!answers[no]) throw new Error('読めません')
+      return { edits: answers[no] }
+    })
+    const show = async (i: number, ms: number) => {
+      await w.findAll('[data-test="track"]')[i]!.trigger('click')
+      await vi.advanceTimersByTimeAsync(ms)
+      await flushPromises()
+      return w.find('[data-test="edits"]').text()
+    }
+    expect(await show(0, 999)).toContain('確認中')
+    expect(await show(1, 999)).toContain('確認中')
+    expect(read).toEqual([])
+    expect(await show(0, 1000)).toContain('4 件')
+    expect(w.findAll('[data-test="edits"] li').map(li => li.text())).toEqual([
+      '「専用」01-05 09:00:00 〜 01-05 09:30:00 → 「高速」01-05 09:00:00 〜 01-05 09:30:00',
+      '「降し」01-05 10:00:00 〜 01-05 10:10:00 が消えている',
+      '「積み」01-05 11:00:00 〜 01-05 11:10:00 は車載器の記録に無い',
+      '「休憩」01-05 12:00:00 〜 01-05 13:00:00 の間に 10分0秒 動いている',
+    ])
+    expect(await show(2, 1000)).toContain('見つかりません')
+    expect(await show(3, 1000)).toContain('比べられませんでした (読めません')
+    await show(0, 1000)
+    await show(3, 1000)
+    expect(read).toEqual(['1', '3', '4', '4'])
+    w.unmount()
+    vi.useRealTimers()
   })
 
   it('読めなければ理由を出し、0 件とは出さない', async () => {
