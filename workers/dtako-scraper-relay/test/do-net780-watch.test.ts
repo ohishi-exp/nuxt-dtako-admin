@@ -396,15 +396,41 @@ describe("PUT /restraint-api/net780-ways/review", () => {
     await mark(2, "false_positive");
     await mark(3, "false_positive");
     expect(await judges()).toMatchObject({ 1: ["ok", []], 3: ["out", []] }); // 書いてある制限のほうが強い
-    const res: Response = await relay.fetch(new Request("https://relay.internal/cron/net780-ways/to-add", { method: "POST", body: JSON.stringify({ comp_id: COMP }) }));
-    expect(await res.json()).toEqual({
-      added: 1,
-      pending: [{ operation_no: op(2), button: "専用", start: START, note: "", driver_cds: ["11"], points: line(34.2), unknown_roads: ["国道B"] }],
-    });
+    const mcp = async (path: string, body: object = {}) => {
+      const res: Response = await relay.fetch(new Request(`https://relay.internal/cron/net780-ways${path}`, { method: "POST", body: JSON.stringify({ comp_id: COMP, ...body }) }));
+      return [res.status, await res.json()] as [number, any];
+    };
+    const item = (n: number) => ({ operation_no: op(n), button: "専用", start: START });
+    const base = { button: "専用", start: START, note: "", approved_at: null, status: "false_positive", driver_cds: ["11"] };
+    expect(await mcp("/to-merge")).toEqual([200, {
+      merged: 0,
+      pending: [
+        { ...base, operation_no: op(2), points: line(34.2), data_judge: "unknown", unknown_roads: ["国道B"] },
+        { ...base, operation_no: op(3), points: line(34.1), data_judge: "out", unknown_roads: [] }, // 書いてある制限と食い違う
+      ],
+    }]);
+
+    // 承認は印のある候補だけ。1 件でも無ければ何も変えない
+    expect((await mcp("/approve", { items: [item(2), item(1)] }))[0]).toBe(404);
+    expect((await mcp("/approve"))[0]).toBe(400);
+    const approved = async () => ((await mcp("/to-merge"))[1].pending as any[]).map((p) => p.approved_at !== null);
+    expect(await approved()).toEqual([false, false]);
+    expect((await mcp("/approve", { items: [item(2), item(3)] }))[1]).toMatchObject({ updated: 2 });
+    expect(await approved()).toEqual([true, true]);
+    expect((await mcp("/approve", { items: [item(3)], approved: false }))[1]).toEqual({ updated: 1, approved_at: null });
+    expect(await approved()).toEqual([true, false]);
+    // メモだけ直しても承認は残り、印を付け替えると消える
+    const saved = async (status: string, note: string) => ((await (await review({ ...item(2), status, note })).json()) as any).review.approved_at;
+    expect(await saved("false_positive", "有料")).not.toBeNull();
+    expect(await saved("confirmed", "")).toBeNull();
+    expect((await mcp("/approve", { items: [item(2)] }))[0]).toBe(404); // 確認済みには付けない
+    await mark(2, "false_positive");
+    expect(await approved()).toEqual([false, false]);
 
     roads("2", 70); // 道路データが新しくなったら引き直す
     await call();
     expect(await judges()).toMatchObject({ 3: ["ok", []] });
+    expect((await mcp("/to-merge"))[1]).toMatchObject({ merged: 1, pending: [{ operation_no: op(2) }] });
   });
 
   it("道路データを読めなくても、取得と解析は続ける", async () => {

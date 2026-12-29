@@ -4,15 +4,16 @@
  * 65km/h を超えた点ごとに、上から順に最初に当てはまったもので決める (2026-12-29 に決めた):
  * 1. 制限速度が 65km/h を超える道 (70 以上) → 押してよい
  * 2. 制限速度が 65km/h 以下と書いてある道 → アウト
- * 3. 書いていない道で、人が押してよいと決めた道 (`free-roads.json`・「誤検知」の線) → 押してよい
- * 4. 書いていない道で、人が「要記憶」を付けた道 → アウト
- * 5. どれでもない → 分からない
+ * 3. 書いていない道で、人の印が道路データに結合済み (週 1 回) → その印のとおり
+ * 4. まだ結合していない道で、人が押してよいと決めた道 (`free-roads.json`・「誤検知」の線) → 押してよい
+ * 5. まだ結合していない道で、人が「要記憶」を付けた線の上 → アウト
+ * 6. どれでもない → 分からない
  *
  * 1 点でもアウトならアウト、無くて分からない点があれば人が判断、全部押してよければ数えない。
  * 保存はしない。読むたびに出すので、印を付け外しすると過去の候補にもすぐ効く。
  */
 import { GENERAL_ROAD_WARN_KMH, isOnHighway, type HighwayIndex, type WayTrack, type WayUse } from "./net780-analysis";
-import type { PointLimit } from "./net780-limits";
+import { DECIDED_OK, DECIDED_OUT, type PointLimit } from "./net780-limits";
 
 /** 印の付いた線からこの距離 (m) 以内なら同じ道とみなす。200m に広げると別の道が混ざった。 */
 const SAME_ROAD_M = 100;
@@ -60,7 +61,9 @@ export function judgeTrack(points: Point[], limits: PointLimit[], roads: JudgedR
   const remember = others(roads.remember);
   const of = (i: number): WayJudge => {
     const p = points[i];
-    const kmh = limits[i]?.[0] ?? 0;
+    const [kmh, , source] = limits[i] ?? [0, "", 0];
+    if (source === DECIDED_OUT) return "out";
+    if (source === DECIDED_OK) return "ok";
     if (kmh) return kmh > GENERAL_ROAD_WARN_KMH ? "ok" : "out";
     if (isOnHighway(roads.free, p[1], p[2]) || onRoads(p, falsePositive)) return "ok";
     return onRoads(p, remember) ? "out" : "unknown";
@@ -77,18 +80,21 @@ export function judgeTrack(points: Point[], limits: PointLimit[], roads: JudgedR
   return { judge: out ? "out" : unknown.size ? "unknown" : "ok", unknownRoads: [...unknown].filter(Boolean) };
 }
 
-/** 候補に `judge` と、制限速度が分からなかった道の名前を足す。線か制限速度がまだ無い候補には足さない。 */
+const NO_ROADS: JudgedRoads = { free: new Map(), falsePositive: [], remember: [] };
+
+/** 候補に `judge`・道路データだけでの判定 `data_judge` (印が結合されたかが分かる)・制限速度が分からなかった道の名前を足す。線か制限速度がまだ無い候補には足さない。 */
 export function markWays<W extends Pick<WayUse, "button" | "start" | "verdict">>(
   ways: W[],
   tracks: WayTrack[],
   limits: PointLimit[][] | null,
   roads: JudgedRoads,
   operationNo: string,
-): Array<W & { judge?: WayJudge; unknown_roads?: string[] }> {
+): Array<W & { judge?: WayJudge; data_judge?: WayJudge; unknown_roads?: string[] }> {
   return ways.map((w) => {
     const i = tracks.findIndex((t) => t.button === w.button && t.start === w.start);
     if (w.verdict !== "candidate" || i < 0 || !limits) return w;
     const { judge, unknownRoads } = judgeTrack(tracks[i].points, limits[i], roads, operationNo);
-    return { ...w, judge, unknown_roads: unknownRoads };
+    const { judge: data_judge } = judgeTrack(tracks[i].points, limits[i], NO_ROADS, operationNo);
+    return { ...w, judge, data_judge, unknown_roads: unknownRoads };
   });
 }

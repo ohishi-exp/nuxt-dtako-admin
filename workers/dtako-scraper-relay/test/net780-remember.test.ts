@@ -27,9 +27,9 @@ describe("onRoads", () => {
 
 describe("judgeTrack", () => {
   it("制限 70 以上なら数えない、60 以下ならアウト、書いていなければ分からない", () => {
-    expect(judge(all([70, "A"]))).toBe("ok");
-    expect(judge(all([60, "A"]))).toBe("out");
-    expect(judge(all([0, "A"]))).toBe("unknown");
+    expect(judge(all([70, "A", 1]))).toBe("ok");
+    expect(judge(all([60, "A", 1]))).toBe("out");
+    expect(judge(all([0, "A", 1]))).toBe("unknown");
     expect(judge(all(null))).toBe("unknown");
     expect(judge([])).toBe("unknown");
   });
@@ -38,19 +38,23 @@ describe("judgeTrack", () => {
     expect(judge(all(null), { remember: other, falsePositive: other })).toBe("ok");
     expect(judge(all(null), { free: buildHighwayIndex({ year: 2026, lines: [[13100000, 3400000, 2000, 0]] }), remember: other })).toBe("ok");
   });
+  it("道路データに結合した人の印は、まだ結合していない別の印より先", () => {
+    expect(judge(all([0, "A", 4]), { falsePositive: other })).toBe("out");
+    expect(judge(all([0, "A", 5]), { remember: other })).toBe("ok");
+  });
   it("書いてある制限は人の印より強く、自分の運行の印は使わない", () => {
-    expect(judge(all([60, "A"]), { falsePositive: other })).toBe("out");
-    expect(judge(all([80, "A"]), { remember: other })).toBe("ok");
+    expect(judge(all([60, "A", 1]), { falsePositive: other })).toBe("out");
+    expect(judge(all([80, "A", 1]), { remember: other })).toBe("ok");
     expect(judge(all(null), { falsePositive: [{ operationNo: "1", points: road }] })).toBe("unknown");
   });
   it("65km/h 以下の点は見ない。押してよい道を降りた直後の点も数えない", () => {
-    expect(judge([[60, "A"], [70, "B"], [70, "B"]])).toBe("ok");
-    expect(judge([[70, "B"], [60, "A"], [70, "B"]])).toBe("ok");
-    expect(judge([[70, "B"], [60, "A"], [60, "A"]])).toBe("out");
+    expect(judge([[60, "A", 1], [70, "B", 1], [70, "B", 1]])).toBe("ok");
+    expect(judge([[70, "B", 1], [60, "A", 1], [70, "B", 1]])).toBe("ok");
+    expect(judge([[70, "B", 1], [60, "A", 1], [60, "A", 1]])).toBe("out");
   });
   it("1 点でもアウトならアウト。分からない道は名前を重ねずに返す", () => {
-    expect(judge([null, [0, "A"], [60, "B"]])).toBe("out");
-    expect(judgeTrack(road, [null, [0, "A"], [0, "A"]], NONE, "1")).toEqual({ judge: "unknown", unknownRoads: ["A"] });
+    expect(judge([null, [0, "A", 1], [60, "B", 1]])).toBe("out");
+    expect(judgeTrack(road, [null, [0, "A", 1], [0, "A", 1]], NONE, "1")).toEqual({ judge: "unknown", unknownRoads: ["A"] });
     expect(judgeTrack(road, all(null), NONE, "1").unknownRoads).toEqual([]);
   });
 });
@@ -63,7 +67,7 @@ it("markWays は候補だけに足し、線か制限速度がまだ無ければ�
     { button: "専用", start, verdict: "ok" as const },
   ];
   const tracks = [{ button: "専用", start, points: road }];
-  expect(markWays(ways, tracks, [all([0, "A"])], NONE, "1")).toEqual([{ ...ways[0], judge: "unknown", unknown_roads: ["A"] }, ways[1], ways[2]]);
+  expect(markWays(ways, tracks, [all([0, "A", 1])], { ...NONE, remember: other }, "1")).toEqual([{ ...ways[0], judge: "out", data_judge: "unknown", unknown_roads: [] }, ways[1], ways[2]]);
   expect(markWays(ways, tracks, null, NONE, "1")).toEqual(ways);
 });
 

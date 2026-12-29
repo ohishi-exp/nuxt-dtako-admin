@@ -4223,6 +4223,7 @@ interface WayButtonsResponse {
       lat: number | null;
       lon: number | null;
       judge?: "out" | "ok" | "unknown";
+      data_judge?: "out" | "ok" | "unknown";
       unknown_roads?: string[];
     }> | null;
   }>;
@@ -4238,6 +4239,9 @@ export const getWayButtonsTool = {
     "over_secs (65km/h 超の秒数)・lat/lon (押した場所)・mark・note を返す。" +
     "mark は open (未確認 = 制限速度が分からず人の判断が要る。道の名前は unknown_roads) / confirmed (確認済み = 検知は正しい) / " +
     "remember (要記憶 = 検知は正しい。同じ道は次から自動でアウト) / false_positive (誤検知 = 押してよい道。同じ道は次から数えない) / ignore (無視)。" +
+    "remember と false_positive は、検証して承認したもの (get_way_button_roads_to_merge → approve_way_button_roads) だけが週 1 回、" +
+    "全国の道路データに取り込まれ、道の区間ごとに効くようになる。merged = 取り込み済みか " +
+    "(remember の true = 画面の「記憶済み」)。" +
     "**アウトの回数は confirmed + remember (outs)。** 人の印が無い候補は自動で決まる (画面と同じ。marked_by_human が false): " +
     "北海道は ignore、制限 65km/h 以下の道か「要記憶」の道で超えたら confirmed、制限 70km/h 以上など押してよい道だけなら false_positive。" +
     "counts は絞り込む前の区分ごとの件数、pending_operations はまだ判定できていない運行の数。読むだけ。",
@@ -4249,7 +4253,7 @@ export const getWayButtonsTool = {
     const all = res.operations.flatMap((op) =>
       (op.ways ?? [])
         .filter((w) => w.verdict === "candidate")
-        .map(({ verdict: _, off_route_over_secs, judge, ...w }) => {
+        .map(({ verdict: _, off_route_over_secs, judge, data_judge, ...w }) => {
           const review = reviews.get(key(op.operation_no, w));
           return {
             operation_no: op.operation_no,
@@ -4259,6 +4263,7 @@ export const getWayButtonsTool = {
             mark: review?.status ?? (inHokkaido(w) ? "ignore" : judge === "out" ? "confirmed" : judge === "ok" ? "false_positive" : "open"),
             marked_by_human: !!review,
             note: review?.note ?? "",
+            merged: review?.status === "remember" ? data_judge === "out" : review?.status === "false_positive" ? data_judge === "ok" : null,
           };
         }),
     );
@@ -4324,24 +4329,50 @@ export const setWayButtonMarkTool = {
     await callRelay(env, "/kintai-relay/net780-ways/review", args),
 };
 
-const getWayButtonRoadsToAddArgs = z.object({ comp_id: wayCompId }).strict();
+const getWayButtonRoadsToMergeArgs = z.object({ comp_id: wayCompId }).strict();
 
-export const getWayButtonRoadsToAddTool = {
-  name: "get_way_button_roads_to_add",
+export const getWayButtonRoadsToMergeTool = {
+  name: "get_way_button_roads_to_merge",
   description:
-    "人が「誤検知」を付けた候補のうち、制限速度がどこにも書いておらず、道の全部をまだ道路データ (nuxt-dtako-admin の free-roads.json) に" +
-    "**足していないもの**だけを、走った線つきで全部の月から取り出す。added は対応の要らない件数。" +
-    "同じ所を走った操作は、足さなくても次から数えない。足すのは、まだ走っていない残りの区間も数えないようにするため。" +
-    "points は [押してからの秒, 緯度, 経度, 前の点からの最高速度 km/h] で約 1 分に 1 点 (間の直線は走った道ではない)、unknown_roads は道の名前。" +
-    "使い方: 線がどの道かを地図 (OpenStreetMap 等) で確かめ、押してよい道なら scripts/highways/extra-roads.json に足して extra.mjs を流す。" +
-    "普通の一般道だったら足さず、印が合っているかをユーザーに聞く。読むだけ。",
-  inputSchema: getWayButtonRoadsToAddArgs,
-  execute: async (env: Env, args: z.infer<typeof getWayButtonRoadsToAddArgs>) =>
-    await callRelay(env, "/kintai-relay/net780-ways/to-add", args),
+    "「要記憶」「誤検知」の印のうち、全国の道路データにまだ取り込まれていないものを、走った線つきで全部の月から取り出す。" +
+    "**ユーザーと一緒に道を検証してから approve_way_button_roads で承認する**ための材料。承認した印だけが週 1 回の Action で取り込まれ、道の区間ごとに効く。" +
+    "status = remember (この道はアウトとして覚える) / false_positive (押してよい道)、approved_at = 承認済みならその時刻、merged = 取り込み済みの件数。" +
+    "data_judge = unknown は制限速度がどこにも書いていない道 (unknown_roads が名前)、out / ok は書いてある制限速度と印が食い違っているもの " +
+    "(承認しても変わらない。印のほうが合っているかをユーザーに聞く)。" +
+    "points は [押してからの秒, 緯度, 経度, 前の点からの最高速度 km/h] で約 1 分に 1 点 (間の直線は走った道ではない)。" +
+    "検証のしかた: 65km/h を超えた点がどの道かを地図で確かめ、道の名前・区間・Google マップのリンクをユーザーに見せて判断をもらう。読むだけ。",
+  inputSchema: getWayButtonRoadsToMergeArgs,
+  execute: async (env: Env, args: z.infer<typeof getWayButtonRoadsToMergeArgs>) =>
+    await callRelay(env, "/kintai-relay/net780-ways/to-merge", args),
+};
+
+const approveWayButtonRoadsArgs = z
+  .object({
+    items: z
+      .array(z.object({ operation_no: wayOperationNo, button: z.enum(["専用", "高速"]), start: z.string().describe("get_way_button_roads_to_merge の start") }).strict())
+      .min(1)
+      .max(100),
+    approved: z.boolean().describe("true = 承認する / false = 承認を取り消す"),
+    comp_id: wayCompId,
+  })
+  .strict();
+
+export const approveWayButtonRoadsTool = {
+  name: "approve_way_button_roads",
+  description:
+    "「要記憶」「誤検知」の印を、道路データへ取り込んでよいと承認する・取り消す。次の週 1 回の Action (月曜 3:00) で取り込まれ、" +
+    "同じ道の区間を走った全員の判定に効く。**書き込み tool。ユーザーが道ごとに「よい」と答えたものだけを渡す** — まとめて承認しない。" +
+    "印を付け替えると承認は消える。1 件でも印が無ければ何も変えない。",
+  inputSchema: approveWayButtonRoadsArgs,
+  // **write tool。** D1 の net780_way_reviews を書く
+  requiresScope: "mcp.write",
+  execute: async (env: Env, args: z.infer<typeof approveWayButtonRoadsArgs>) =>
+    await callRelay(env, "/kintai-relay/net780-ways/approve", args),
 };
 
 export const ALL_TOOLS: ToolEntry<z.ZodTypeAny>[] = [
-  getWayButtonRoadsToAddTool as unknown as ToolEntry<z.ZodTypeAny>,
+  getWayButtonRoadsToMergeTool as unknown as ToolEntry<z.ZodTypeAny>,
+  approveWayButtonRoadsTool as unknown as ToolEntry<z.ZodTypeAny>,
   getWayButtonsTool as unknown as ToolEntry<z.ZodTypeAny>,
   getWayButtonEditsTool as unknown as ToolEntry<z.ZodTypeAny>,
   setWayButtonMarkTool as unknown as ToolEntry<z.ZodTypeAny>,

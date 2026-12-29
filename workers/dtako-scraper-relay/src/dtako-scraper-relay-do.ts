@@ -1481,7 +1481,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
     // 「専用・高速ボタンの確認」を MCP から読む・印を付ける。認証は index.ts の /kintai-relay/net780-ways* 側
     // (X-Alc-Proxy-Secret)。
-    if (/^\/cron\/net780-ways(\/edits|\/review|\/to-add)?$/.test(url.pathname) && request.method === "POST") {
+    if (/^\/cron\/net780-ways(\/edits|\/review|\/to-merge|\/approve)?$/.test(url.pathname) && request.method === "POST") {
       return this.handleCronNet780Ways(request, url);
     }
     // スクレイプ失敗の原本 (`{DTAKO_SCRAPE_R2_PREFIX}-errors/`) を**読むだけ**の 2 口
@@ -3560,7 +3560,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       .all<{ operation_no: string; driver_cds: string; started_at: string; ended_at: string; ways: string | null; tracks: string | null; limits: string | null; error: string | null }>();
     const { results: reviews } = await db
       .prepare(
-        `SELECT operation_no, button, start, status, note, reviewed_by, reviewed_at FROM net780_way_reviews
+        `SELECT operation_no, button, start, status, note, reviewed_by, reviewed_at, approved_at FROM net780_way_reviews
           WHERE comp_id = ? AND operation_no IN
             (SELECT operation_no FROM net780_analyses WHERE comp_id = ? AND started_at >= ? AND started_at < ?)`,
       )
@@ -3573,7 +3573,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       highway_year: highways.year,
       reviews,
       // 「要記憶」の道 (全部の月)。画面が地図に重ねる
-      remembered: remember.map(({ operationNo: _, limits: _limits, driver_cds, ...road }) => ({ ...road, driver_cds: JSON.parse(driver_cds) })),
+      remembered: remember.map(({ operationNo: _, limits: _limits, approved_at: _approved, driver_cds, ...road }) => ({ ...road, driver_cds: JSON.parse(driver_cds) })),
       operations: results.map(({ tracks, limits, ...r }) => ({
         ...r,
         driver_cds: JSON.parse(r.driver_cds),
@@ -3586,12 +3586,12 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
   private async reviewedTracks(compId: string, status: Net780Review["status"]) {
     const { results } = await this.env
       .DTAKO_DB!.prepare(
-        `SELECT r.operation_no, r.button, r.start, r.note, a.driver_cds, a.tracks, a.limits FROM net780_way_reviews r
+        `SELECT r.operation_no, r.button, r.start, r.note, r.approved_at, a.driver_cds, a.tracks, a.limits FROM net780_way_reviews r
            JOIN net780_analyses a ON a.comp_id = r.comp_id AND a.operation_no = r.operation_no
           WHERE r.comp_id = ? AND r.status = ? AND a.tracks IS NOT NULL ORDER BY r.start`,
       )
       .bind(compId, status)
-      .all<{ operation_no: string; button: string; start: string; note: string; driver_cds: string; tracks: string; limits: string | null }>();
+      .all<{ operation_no: string; button: string; start: string; note: string; approved_at: string | null; driver_cds: string; tracks: string; limits: string | null }>();
     return results.flatMap(({ tracks, limits, ...r }) => {
       const all = JSON.parse(tracks) as WayTrack[];
       const i = all.findIndex((t) => t.button === r.button && t.start === r.start);
@@ -3600,23 +3600,41 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     });
   }
 
-  /** 誤検知のうち、制限速度が分からず、道の全部をまだ足していないもの (線つき)。足す作業 (`scripts/highways/extra.mjs`) の材料。 */
-  private async handleNet780WaysToAdd(record: TheearthSessionRecord): Promise<Response> {
+  /**
+   * 「要記憶」「誤検知」のうち、道路データだけでの判定が印とまだ違うもの (線つき)。人と Claude が道を確かめて承認する材料。
+   * `data_judge` が unknown = 制限が書いておらず結合待ち、それ以外 = 書いてある制限と印が食い違っている (結合しても変わらない)。
+   */
+  private async handleNet780WaysToMerge(record: TheearthSessionRecord): Promise<Response> {
     if (!this.env.DTAKO_DB) return dvrJsonError(503, "DTAKO_DB の binding がありません");
-    const all = await this.reviewedTracks(record.compId, "false_positive");
     const roads = { free: buildHighwayIndex(freeRoads), falsePositive: [], remember: [] };
-    const pending = all.flatMap((t) => {
-      const { judge, unknownRoads } = judgeTrack(t.points, t.limits, roads, t.operationNo);
-      return judge === "unknown" ? [{ ...t, unknownRoads }] : [];
-    });
-    return Response.json({
-      added: all.length - pending.length,
-      pending: pending.map(({ operationNo: _, limits: _limits, driver_cds, unknownRoads, ...t }) => ({
-        ...t,
-        driver_cds: JSON.parse(driver_cds),
-        unknown_roads: unknownRoads,
-      })),
-    });
+    const pending = [];
+    let merged = 0;
+    for (const [status, want] of [["remember", "out"], ["false_positive", "ok"]] as const) {
+      for (const { operationNo, limits, driver_cds, ...t } of await this.reviewedTracks(record.compId, status)) {
+        const { judge: data_judge, unknownRoads } = judgeTrack(t.points, limits, roads, operationNo);
+        if (data_judge === want) merged++;
+        else pending.push({ ...t, status, data_judge, driver_cds: JSON.parse(driver_cds), unknown_roads: unknownRoads });
+      }
+    }
+    return Response.json({ merged, pending });
+  }
+
+  /** 検証した印を承認する・取り消す (`approved: false`)。「要記憶」「誤検知」にだけ付く。1 件でも無ければ何も変えない。 */
+  private async handleNet780WaysApprove(record: TheearthSessionRecord, body: Record<string, unknown>): Promise<Response> {
+    const db = this.env.DTAKO_DB;
+    if (!db) return dvrJsonError(503, "DTAKO_DB の binding がありません");
+    const items = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : [];
+    const keys = items.map((i) => [record.compId, String(i?.operation_no), String(i?.button), String(i?.start)]);
+    if (!keys.length) return dvrJsonError(400, "items がありません");
+    const where = "WHERE comp_id = ? AND operation_no = ? AND button = ? AND start = ? AND status IN ('remember', 'false_positive')";
+    for (const key of keys) {
+      if (!(await db.prepare(`SELECT 1 FROM net780_way_reviews ${where}`).bind(...key).first())) {
+        return dvrJsonError(404, `「要記憶」「誤検知」の印がありません: ${key.slice(1).join(" ")}`);
+      }
+    }
+    const approvedAt = body.approved === false ? null : new Date().toISOString();
+    for (const key of keys) await db.prepare(`UPDATE net780_way_reviews SET approved_at = ? ${where}`).bind(approvedAt, ...key).run();
+    return Response.json({ updated: keys.length, approved_at: approvedAt });
   }
 
   /**
@@ -3653,14 +3671,15 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
   }
 
-  /** POST /cron/net780-ways{,/edits,/review,/to-add} — MCP から。画面と同じ処理に、body の引数を渡すだけ。 */
+  /** POST /cron/net780-ways{,/edits,/review,/to-merge,/approve} — MCP から。画面と同じ処理に、body の引数を渡すだけ。 */
   private async handleCronNet780Ways(request: Request, url: URL): Promise<Response> {
     const body = (await request.json()) as Record<string, unknown> & { comp_id: string };
     const record = { compId: body.comp_id, viewerEmail: "MCP" } as TheearthSessionRecord;
     if (url.pathname.endsWith("/review")) {
       return this.handleNet780WayReview(record, new Request(url, { method: "PUT", body: JSON.stringify(body) }));
     }
-    if (url.pathname.endsWith("/to-add")) return this.handleNet780WaysToAdd(record);
+    if (url.pathname.endsWith("/to-merge")) return this.handleNet780WaysToMerge(record);
+    if (url.pathname.endsWith("/approve")) return this.handleNet780WaysApprove(record, body);
     for (const key of ["month", "operation_no"]) url.searchParams.set(key, String(body[key] ?? ""));
     return url.pathname.endsWith("/edits") ? this.handleNet780WayEdits(record, url) : this.handleNet780Ways(record, url);
   }
@@ -3698,11 +3717,16 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
         `INSERT INTO net780_way_reviews (comp_id, operation_no, button, start, status, note, reviewed_by, reviewed_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (comp_id, operation_no, button, start) DO UPDATE SET
-           status = excluded.status, note = excluded.note, reviewed_by = excluded.reviewed_by, reviewed_at = excluded.reviewed_at`,
+           status = excluded.status, note = excluded.note, reviewed_by = excluded.reviewed_by, reviewed_at = excluded.reviewed_at,
+           approved_at = CASE WHEN status = excluded.status THEN approved_at END`,
       )
       .bind(...key, saved.status, saved.note, saved.reviewed_by, saved.reviewed_at)
       .run();
-    return Response.json({ review: { operation_no: review.operationNo, button: review.button, start: review.start, ...saved } });
+    const { approved_at } = (await db
+      .prepare("SELECT approved_at FROM net780_way_reviews WHERE comp_id = ? AND operation_no = ? AND button = ? AND start = ?")
+      .bind(...key)
+      .first<{ approved_at: string | null }>())!;
+    return Response.json({ review: { operation_no: review.operationNo, button: review.button, start: review.start, ...saved, approved_at } });
   }
 
   /** 運行NO から直接選んで (検索せずに) zip を取る。取れない・別の運行の zip なら `null`、session 切れは投げる。 */

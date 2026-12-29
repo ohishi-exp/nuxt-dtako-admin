@@ -6,8 +6,11 @@ import type { TrackPoint } from "./net780-analysis";
 
 /** [制限速度 (0 = 書いていない), 出所, 名前, [経度, 緯度, 差分経度, 差分緯度, ...]] (1e-5 度の整数) */
 export type LimitRoad = [kmh: number, source: number, name: string, shape: number[]];
-/** 点ごとの [制限速度 (0 = 書いていない), 道の名前]。null = 近くに幹線が無い */
-export type PointLimit = [kmh: number, name: string] | null;
+/** 点ごとの [制限速度 (0 = 書いていない), 道の名前, 出所]。null = 近くに幹線が無い */
+export type PointLimit = [kmh: number, name: string, source: number] | null;
+/** 出所のうち、人の印を結合した道 (`build.py` の `DECIDED`)。4 = 要記憶 (アウト)、5 = 誤検知 (押してよい) */
+export const DECIDED_OUT = 4;
+export const DECIDED_OK = 5;
 
 /** タイル 1 枚の幅 (1e-5 度)。`build.py` の `TILE` と同じ。 */
 const TILE = 50_000;
@@ -26,7 +29,7 @@ export function matchLimits(points: TrackPoint[], roads: LimitRoad[]): PointLimi
     const key = `${Math.floor(p.x / 1000)},${Math.floor(p.y / 1000)}`;
     cells.set(key, [...(cells.get(key) ?? []), p]);
   }
-  for (const [kmh, , name, shape] of roads) {
+  for (const [kmh, source, name, shape] of roads) {
     let [x, y] = shape;
     for (let i = 2; i < shape.length; i += 2) {
       const dx = shape[i];
@@ -39,7 +42,7 @@ export function matchLimits(points: TrackPoint[], roads: LimitRoad[]): PointLimi
             const ex = dx * p.k;
             const t = Math.max(0, Math.min(1, -(ax * ex + ay * dy) / (ex * ex + dy * dy || 1)));
             const d = Math.hypot(ax + t * ex, ay + t * dy);
-            if (d < p.best) [p.best, p.road] = [d, [kmh, name]];
+            if (d < p.best) [p.best, p.road] = [d, [kmh, name, source]];
           }
         }
       }

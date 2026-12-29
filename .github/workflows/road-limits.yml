@@ -1,6 +1,7 @@
 name: road-limits
 
-# 全国の幹線道路と制限速度を作り直して R2 (dtako-uploads/road-limits/) に置く。
+# 全国の幹線道路と制限速度に、人の印 (D1 の「要記憶」「誤検知」のうち、検証して承認したものだけ) を結合して、R2 (dtako-uploads/road-limits/) に置く。
+# **repo もログも公開**: 印には走った場所が入っているので、中身をログにも artifact にも出さない。
 # 使うのは dtako-scraper-relay の「専用・高速ボタンの確認」の判定 (src/net780-limits.ts)。
 # relay の配信は要らない (次の定期の回が index.json の版の違いを見て、過去の候補も引き直す)。
 on:
@@ -24,18 +25,39 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install 'osmium==4.*'
-      - name: 作る
-        run: JOBS=2 python scripts/road-limits/build.py "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: npm install --no-save --prefix "$RUNNER_TEMP/w" wrangler@4.67.0 >/dev/null
+      - name: 承認済みの印を D1 から読む (件数だけをログに出す)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        working-directory: workers/dtako-scraper-relay
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/w/node_modules/.bin/wrangler" d1 execute dtako-admin-uploads-catalog --remote --json --command \
+            "SELECT r.status, r.button, r.start, a.tracks FROM net780_way_reviews r JOIN net780_analyses a ON a.comp_id = r.comp_id AND a.operation_no = r.operation_no WHERE r.approved_at IS NOT NULL AND r.status IN ('remember', 'false_positive') AND a.tracks IS NOT NULL" \
+            > "$RUNNER_TEMP/d1.json" 2>/dev/null || { echo "::error::D1 を読めませんでした"; exit 1; }
+          python - "$RUNNER_TEMP/d1.json" "$RUNNER_TEMP/marks.json" <<'PY'
+          import json, sys
+          rows = json.load(open(sys.argv[1]))[0]["results"]
+          marks = [
+              {"status": r["status"], "points": t["points"]}
+              for r in rows
+              for t in json.loads(r["tracks"])
+              if t["button"] == r["button"] and t["start"] == r["start"]
+          ]
+          json.dump(marks, open(sys.argv[2], "w"))
+          print(f"印 {len(marks)} 件")
+          PY
+      - name: 作る
+        run: JOBS=2 MARKS="$RUNNER_TEMP/marks.json" python scripts/road-limits/build.py "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
       - name: R2 に置く (index.json は最後。途中で落ちても、relay は前の版のまま動く)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 24b45709d060d957340180e995f0d373
         run: |
           set -euo pipefail
-          npm install --no-save --prefix "$RUNNER_TEMP/w" wrangler@4.67.0 >/dev/null
           cd "$RUNNER_TEMP/out"
           put() { "$RUNNER_TEMP/w/node_modules/.bin/wrangler" r2 object put "dtako-uploads/road-limits/$1" --file "$1" --content-type application/json --remote >/dev/null; }
           export -f put
