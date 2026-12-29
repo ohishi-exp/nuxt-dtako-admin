@@ -4,10 +4,12 @@ import { parseNet780Review, REVIEW_NOTE_MAX } from "../src/net780-review";
 const ok = { operation_no: "2601050500000000000101", button: "高速", start: "2026-01-05 09:00:00", status: "confirmed" };
 
 describe("parseNet780Review", () => {
+  it.each(["confirmed", "false_positive", "remember"])("印は 3 種類: %s", (status) => {
+    expect(parseNet780Review({ ...ok, status })).toMatchObject({ status });
+  });
   it("メモは省略でき、前後の空白を落とす。null は印を外す", () => {
     expect(parseNet780Review(ok)).toEqual({ operationNo: ok.operation_no, button: "高速", start: ok.start, status: "confirmed", note: "" });
     expect(parseNet780Review({ ...ok, button: "専用", status: null, note: " x " })).toMatchObject({ status: null, note: "x" });
-    expect(parseNet780Review({ ...ok, status: "false_positive" })).toMatchObject({ status: "false_positive" });
   });
   it.each([
     [null, "operation_no"],
@@ -16,6 +18,7 @@ describe("parseNet780Review", () => {
     [{ ...ok, start: "2026/01/05" }, "start"],
     [{ ...ok, start: 1 }, "start"],
     [{ ...ok, status: undefined }, "status"],
+    [{ ...ok, status: "x" }, "status"],
     [{ ...ok, note: 1 }, "メモ"],
     [{ ...ok, note: "a".repeat(REVIEW_NOTE_MAX + 1) }, "メモ"],
   ])("不正な本文は理由を返す %#", (body, word) => {
