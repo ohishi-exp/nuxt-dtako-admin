@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   CronConfigError,
   DRIVER_MASTER_SYNC_CRON,
@@ -11,6 +11,7 @@ import {
   VEHICLE_STATE_TARGETS_KV_KEY,
   ETC_CRON,
   NETPRINT_CRON,
+  NET780_WATCH_CRON,
   ICHIBAN_MAKECSV_CRON,
   RETURN_ETA_DAILY_CRON,
   VEHICLE_HEALTH_WEEKLY_CRON,
@@ -676,6 +677,21 @@ describe('runScheduledCron: 週 1 の車両点検メール', () => {
     expect(r1).toEqual([{ kind: 'vehicle-health', target: '00000001', ok: false, detail: 'boom' }])
     const r2 = await dispatchVehicleHealth([{ comp_id: '00000001' }], true, async () => { throw 'str' })
     expect(r2).toEqual([{ kind: 'vehicle-health', target: '00000001', ok: false, detail: 'str' }])
+  })
+})
+
+describe('runScheduledCron: NET780 の取得と解析', () => {
+  const run = (kintaiCompId: string | undefined, callDo: CronDoCall) =>
+    runScheduledCron(NET780_WATCH_CRON, { kintaiCompId }, callDo, new Date())
+  it('KINTAI_COMP_ID の 1 社の DO だけを叩く', async () => {
+    const callDo = vi.fn(async () => ({ ok: true, status: 202, text: 'ok' }))
+    expect(await run('00000001', callDo)).toEqual([{ kind: 'net780-watch', target: '00000001', ok: true, detail: 'HTTP 202: ok' }])
+    expect(callDo.mock.calls).toEqual([['scraper-comp-00000001', '/cron/net780-watch', { comp_id: '00000001' }]])
+  })
+  it('設定が無い・DO が落ちたら失敗として返す', async () => {
+    expect((await run(undefined, vi.fn()))[0]).toMatchObject({ ok: false, detail: 'KINTAI_COMP_ID が未設定です' })
+    expect((await run('1', async () => { throw new Error('boom') }))[0]).toMatchObject({ ok: false, detail: 'boom' })
+    expect((await run('1', async () => { throw 'str' }))[0]).toMatchObject({ ok: false, detail: 'str' })
   })
 })
 

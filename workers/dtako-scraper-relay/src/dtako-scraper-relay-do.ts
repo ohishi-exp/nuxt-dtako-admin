@@ -188,6 +188,15 @@ import {
 import { pickOnpremUnkoNoFromDayEvents } from "./dtako-day-events-lookup";
 import { pickDayOperationsList } from "./dtako-day-operations-list";
 import { pickOnpremMonthOperations } from "./onprem-month-operations";
+import { analyzeNet780, buildHighwayIndex, net780FilesFromZip } from "./net780-analysis";
+import {
+  NET780_WATCH_BUDGET_MS,
+  type Net780WatchOperation,
+  net780WatchWindow,
+  pendingOperations,
+  pickWatchOperations,
+} from "./net780-watch";
+import n06Highways from "./n06-highways.json";
 import {
   annotateFoldStaleness,
   clearRunningPointer,
@@ -974,6 +983,8 @@ const KINTAI_SINGLE_COMP_PATHS = new Set([
   "/restraint-api/kintai/day-events-lookup",
   "/restraint-api/kintai/day-operations",
   "/restraint-api/kintai/onprem-month-operations",
+  // NET780 の「専用」「高速」ボタンの判定 (対象の運行は社内のデジタコの運行)
+  "/restraint-api/net780-ways",
   // 上の口の写し (R2)
   "/restraint-api/kintai/archive",
   "/restraint-api/kintai/diff-cache",
@@ -1515,6 +1526,10 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     // 認証は index.ts の /kintai-relay/rest-start-sync 側 (X-Alc-Proxy-Secret)。
     if (url.pathname === "/cron/rest-start-sync" && request.method === "POST") {
       return this.handleCronRestStartSync(request);
+    }
+    // 終わった運行の NET780 生データを取って解析する (6 時間ごと)。この worker 自身の cron からしか届かない。
+    if (url.pathname === "/cron/net780-watch" && request.method === "POST") {
+      return this.handleCronNet780Watch(request);
     }
     if (url.pathname === "/cron/etc" && request.method === "POST") {
       return this.handleCronEtc(request);
@@ -3267,6 +3282,136 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       }),
     );
     return { ope_no: item.opeNo, status: "archived", bytes: zip.byteLength, zip };
+  }
+
+  /** POST /cron/net780-watch — body `{comp_id}`。受理だけ返し、本体は [`runNet780Watch`]。 */
+  private async handleCronNet780Watch(request: Request): Promise<Response> {
+    const body = (await request.json().catch(() => null)) as { comp_id?: unknown } | null;
+    const compId = typeof body?.comp_id === "string" ? body.comp_id : "";
+    const account = await this.resolveAccount(compId);
+    if (!account) return dvrJsonError(400, `comp_id=${compId} が DTAKO_ACCOUNTS に見つかりません`);
+    const reader = await this.kintaiReaderFor(compId);
+    const db = this.env.DTAKO_DB;
+    if (!reader || !db) return dvrJsonError(503, "勤怠 Worker か DTAKO_DB の binding がありません");
+    this.ctx.waitUntil(
+      this.runNet780Watch(account, reader, db).catch((err) =>
+        console.error(JSON.stringify({ net780_watch: "error", comp_id: compId, error: describeUnknownError(err) })),
+      ),
+    );
+    return Response.json({ accepted: true, comp_id: compId }, { status: 202 });
+  }
+
+  /**
+   * 直近に終わった運行のうち、まだ解析していないものを新しい順に 1 件ずつ 取得 → 解析 → D1 に保存する
+   * (運行の選び方は `net780-watch.ts`、判定は `net780-analysis.ts`)。
+   *
+   * `scrapeQueue` には **1 運行ずつ**積む — まとめて 1 つの job にすると、その間ほかの処理を待たせる。
+   */
+  private async runNet780Watch(account: DtakoAccountRaw, reader: KintaiReader, db: D1Database): Promise<void> {
+    const startedMs = Date.now();
+    const { from, to, months } = net780WatchWindow(new Date(startedMs));
+    const responses = await Promise.all(
+      months.map(async (month) => {
+        const res = await reader.read(`/api/kintai/reading-dates?month=${month}`);
+        if (!res.ok) throw new Error(`reading-dates (${month}) が ${res.status} を返しました`);
+        return res.json();
+      }),
+    );
+    const { results: rows } = await db
+      .prepare("SELECT operation_no, attempts, ways IS NOT NULL AS done FROM net780_analyses WHERE comp_id = ? AND ended_at >= ?")
+      .bind(account.comp_id, from)
+      .all<{ operation_no: string; attempts: number; done: number }>();
+    const pending = pendingOperations(pickWatchOperations(responses, from, to), rows);
+
+    const index = buildHighwayIndex(n06Highways);
+    const jobState = this.makeTheearthLoginJobState();
+    let tried = 0;
+    let failed = 0;
+    for (const op of pending) {
+      if (Date.now() - startedMs >= NET780_WATCH_BUDGET_MS) break;
+      tried++;
+      try {
+        const zip = await this.enqueueScrape(() => this.net780ZipFor(account, jobState, op, tried));
+        const analysis = analyzeNet780(await net780FilesFromZip(zip), index);
+        await this.saveNet780Analysis(db, account.comp_id, op, JSON.stringify(analysis.ways), JSON.stringify(analysis.origin), null);
+      } catch (err) {
+        // ログインし直しても切れた = この回は何をやっても同じ。運行のせいではないので回数に数えない
+        if (err instanceof VenusSessionExpiredError) {
+          failed++;
+          break;
+        }
+        failed++;
+        await this.saveNet780Analysis(db, account.comp_id, op, null, null, describeUnknownError(err).slice(0, 300));
+      }
+    }
+    console.log(
+      JSON.stringify({
+        net780_watch: "done",
+        comp_id: account.comp_id,
+        tried,
+        failed,
+        remaining: pending.length - tried,
+        elapsed_ms: Date.now() - startedMs,
+        theearth_logins: jobState.logins.length,
+        theearth_kicked: jobState.logins.some((l) => l.kicked),
+      }),
+    );
+  }
+
+  /** 1 運行の zip。アーカイブ済みなら R2 から、無ければ theearth から取って保存する。 */
+  private async net780ZipFor(
+    account: DtakoAccountRaw,
+    jobState: { reloginAttempts: number; logins: Array<LoginResult & { at: number }> },
+    op: Net780WatchOperation,
+    index: number,
+  ): Promise<ArrayBuffer> {
+    const archived = await this.archivedNet780Zip(op.operationNo);
+    if (archived) return archived;
+    const item = { opeNo: op.operationNo, startOpe: startOpeFromUnkoNo(op.operationNo) };
+    const got = await this.searchAndArchiveNet780(account, jobState, item, index);
+    if (!got.zip) throw new Error(got.message);
+    return got.zip;
+  }
+
+  private async saveNet780Analysis(
+    db: D1Database,
+    compId: string,
+    op: Net780WatchOperation,
+    ways: string | null,
+    origin: string | null,
+    error: string | null,
+  ): Promise<void> {
+    await db
+      .prepare(
+        `INSERT INTO net780_analyses
+           (operation_no, comp_id, driver_cds, started_at, ended_at, ways, origin, attempts, error, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9)
+         ON CONFLICT (operation_no) DO UPDATE SET
+           driver_cds = ?3, started_at = ?4, ended_at = ?5, ways = ?6, origin = ?7,
+           attempts = attempts + 1, error = ?8, updated_at = ?9`,
+      )
+      .bind(op.operationNo, compId, JSON.stringify(op.driverCds), op.startedAt, op.endedAt, ways, origin, error, new Date().toISOString())
+      .run();
+  }
+
+  /** GET /restraint-api/net780-ways?month=YYYY-MM — その月に出庫した運行の「専用」「高速」の判定。読むだけ。 */
+  private async handleNet780Ways(record: TheearthSessionRecord, url: URL): Promise<Response> {
+    const month = url.searchParams.get("month") ?? "";
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return dvrJsonError(400, "month は YYYY-MM で指定してください");
+    const db = this.env.DTAKO_DB;
+    if (!db) return dvrJsonError(503, "DTAKO_DB の binding がありません");
+    const { results } = await db
+      .prepare(
+        `SELECT operation_no, driver_cds, started_at, ended_at, ways, error FROM net780_analyses
+          WHERE comp_id = ? AND started_at >= ? AND started_at < ? ORDER BY started_at DESC`,
+      )
+      .bind(record.compId, `${month}-01`, `${month}-32`)
+      .all<{ operation_no: string; driver_cds: string; started_at: string; ended_at: string; ways: string | null; error: string | null }>();
+    return Response.json({
+      month,
+      highway_year: n06Highways.year,
+      operations: results.map((r) => ({ ...r, driver_cds: JSON.parse(r.driver_cds), ways: r.ways && JSON.parse(r.ways) })),
+    });
   }
 
   /** アーカイブ済みの NET780 zip (D1 `dtako_uploads` の単一運行の行 → R2)。無い・読めないときは `null`。 */
@@ -6262,6 +6407,9 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     // 内部経路 (runDtakoAlcUploadJob) をそのまま呼ぶ (ロジックの複製をしない)。
     if (url.pathname === "/restraint-api/kintai/day-operations" && request.method === "GET") {
       return this.handleKintaiDayOperationsList(record!, url);
+    }
+    if (url.pathname === "/restraint-api/net780-ways" && request.method === "GET") {
+      return this.handleNet780Ways(record!, url);
     }
     if (url.pathname === "/restraint-api/kintai/onprem-month-operations" && request.method === "GET") {
       return this.handleKintaiOnpremMonthOperations(record!, url);
