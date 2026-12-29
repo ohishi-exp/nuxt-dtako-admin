@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 // this test; we only need the 3 kintai-relay proxy handlers below it).
 vi.mock("cloudflare:workers", () => ({ DurableObject: class {} }));
 
-import {
+import worker, {
   handleOperationZip,
   handleDtakoReimport,
   handleDtakoAlcUpload,
@@ -830,5 +830,24 @@ describe("handleEtcConfirm (POST /kintai-relay/etc-confirm)", () => {
       comp_id: "75700192",
       reading_date: "2026-11-26",
     });
+  });
+});
+
+describe("POST /kintai-relay/net780-ways{,/edits,/review}", () => {
+  const send = (path: string, env: RelayWorkerEnv, headers = {}) =>
+    worker.fetch(post(`https://relay.internal/kintai-relay/net780-ways${path}`, { comp_id: "1", month: "2026-01" }, headers), env);
+
+  it.each(["", "/edits", "/review"])("%s は DO の同じ名前の口へ、body のまま転送する", async (path) => {
+    const { env, doFetch } = fakeEnv();
+    expect((await send(path, env)).status).toBe(200);
+    expect(doFetch.mock.calls[0][0]).toBe(`https://relay.internal/cron/net780-ways${path}`);
+    expect(JSON.parse((doFetch.mock.calls[0][1] as RequestInit).body as string)).toEqual({ comp_id: "1", month: "2026-01" });
+  });
+
+  it("secret が違えば 401、知らない口 (/run) は DO へ送らない", async () => {
+    const { env, doFetch } = fakeEnv();
+    expect((await send("/review", env, { "X-Alc-Proxy-Secret": "wrong" })).status).toBe(401);
+    expect((await send("/run", env)).status).toBe(404);
+    expect(doFetch).not.toHaveBeenCalled();
   });
 });

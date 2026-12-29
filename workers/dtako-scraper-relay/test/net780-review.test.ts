@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseNet780Review, REVIEW_NOTE_MAX } from "../src/net780-review";
+import { inHokkaido, parseNet780Review, REVIEW_NOTE_MAX } from "../src/net780-review";
 
 const ok = { operation_no: "2601050500000000000101", button: "高速", start: "2026-01-05 09:00:00", status: "confirmed" };
 
@@ -23,5 +23,18 @@ describe("parseNet780Review", () => {
     [{ ...ok, note: "a".repeat(REVIEW_NOTE_MAX + 1) }, "メモ"],
   ])("不正な本文は理由を返す %#", (body, word) => {
     expect(parseNet780Review(body)).toEqual({ error: expect.stringContaining(word) });
+  });
+});
+
+describe("inHokkaido", () => {
+  it.each([
+    [43.06, 141.35, true], // 札幌
+    [41.4, 140.1, true], // 松前
+    [41.4, 141.2, false], // 下北半島
+    [33.6, 130.4, false],
+    [null, null, false],
+    [43, null, false],
+  ])("%s, %s → %s", (lat, lon, want) => {
+    expect(inHokkaido({ lat, lon })).toBe(want);
   });
 });

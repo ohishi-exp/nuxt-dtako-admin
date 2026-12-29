@@ -35,7 +35,7 @@ vi.mock("../src/net780-analysis", async (orig) => ({
     if (zip.byteLength === 9) throw new Error("壊れた zip");
     return {};
   }),
-  analyzeNet780: vi.fn(() => ({ ways: [{ button: "専用" }], origin: [["運転", "a", "b"]], tracks: [] })),
+  analyzeNet780: vi.fn(() => ({ ways: [{ button: "専用", start: "2026-01-18 06:00:00" }], origin: [["運転", "a", "b"]], tracks: [] })),
 }));
 
 import { DtakoScraperRelayDO } from "../src/dtako-scraper-relay-do";
@@ -153,7 +153,7 @@ describe("POST /cron/net780-watch", () => {
     expect(downloads()).toEqual([op(3), op(2), op(1)]);
     expect(searchNet780).not.toHaveBeenCalled();
     expect(rows()).toMatchObject([
-      { operation_no: op(3), comp_id: COMP, driver_cds: '["11"]', started_at: "2026-01-18 05:00:00", ended_at: "2026-01-20 03:00:00", ways: '[{"button":"専用"}]', origin: '[["運転","a","b"]]', attempts: 1, error: null },
+      { operation_no: op(3), comp_id: COMP, driver_cds: '["11"]', started_at: "2026-01-18 05:00:00", ended_at: "2026-01-20 03:00:00", ways: '[{"button":"専用","start":"2026-01-18 06:00:00"}]', origin: '[["運転","a","b"]]', attempts: 1, error: null },
       { operation_no: op(2), ways: null, attempts: 1, error: "Error: 壊れた zip" },
       { operation_no: op(1), ways: null, attempts: 1, error: "Error: theearth から生データを取れませんでした" },
     ]);
@@ -186,10 +186,10 @@ describe("POST /cron/net780-watch", () => {
     vi.mocked(downloadNet780Zip).mockClear();
     await call();
     expect(downloads()).toEqual([op(2), op(1), op(3)]);
-    expect(rows()[0]).toMatchObject({ operation_no: op(3), ways: '[{"button":"専用"}]', tracks: null, attempts: 2 });
+    expect(rows()[0]).toMatchObject({ operation_no: op(3), ways: '[{"button":"専用","start":"2026-01-18 06:00:00"}]', tracks: null, attempts: 2 });
     zips[op(3)] = zip(3);
     await call();
-    expect(rows()[0]).toMatchObject({ ways: '[{"button":"専用"}]', tracks: "[]", error: null });
+    expect(rows()[0]).toMatchObject({ ways: '[{"button":"専用","start":"2026-01-18 06:00:00"}]', tracks: "[]", error: null });
   });
 
   it("社内の一覧が読めない日があっても、覚えている残りは進める", async () => {
@@ -302,7 +302,7 @@ describe("GET /restraint-api/net780-ways", () => {
     expect(body.highway_year).toBe(2025);
     expect(body.operations).toHaveLength(3);
     expect(body.operations).toContainEqual({
-      operation_no: op(3), driver_cds: ["11"], started_at: "2026-01-18 05:00:00", ended_at: "2026-01-20 03:00:00", ways: [{ button: "専用" }], error: null,
+      operation_no: op(3), driver_cds: ["11"], started_at: "2026-01-18 05:00:00", ended_at: "2026-01-20 03:00:00", ways: [{ button: "専用", start: "2026-01-18 06:00:00" }], error: null,
     });
     expect(((await (await get("2026-02")).json()) as { operations: unknown[] }).operations).toEqual([]);
     expect((await get("2026-13")).status).toBe(400);
@@ -358,6 +358,33 @@ describe("PUT /restraint-api/net780-ways/review", () => {
 
     expect(await (await review({ ...target, status: null })).json()).toEqual({ review: null });
     expect(await reviews(get)).toEqual([]);
+  });
+
+  it("その運行に無い操作 (時刻・ボタンの写し間違い) には付けない", async () => {
+    const { call, review, get } = setup({ [op(3)]: zip(3) });
+    await call();
+    expect((await review({ ...target, start: "2026-01-18 06:00:01", status: "confirmed" })).status).toBe(404);
+    expect((await review({ ...target, button: "高速", status: "confirmed" })).status).toBe(404);
+    expect(await reviews(get)).toEqual([]);
+  });
+
+  it("MCP の口 (/cron/net780-ways*) は画面と同じ処理に渡す", async () => {
+    const { relay, call } = setup({ [op(3)]: zip(3) });
+    await call();
+    const mcp = async (path: string, body: object) => {
+      const res: Response = await relay.fetch(
+        new Request(`https://relay.internal/cron/net780-ways${path}`, { method: "POST", body: JSON.stringify({ comp_id: COMP, ...body }) }),
+      );
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    };
+    expect((await mcp("/review", { ...target, status: "remember", note: "" })).status).toBe(200);
+    expect((await mcp("", { month: "2026-01" })).body).toMatchObject({
+      month: "2026-01",
+      reviews: [{ ...target, status: "remember", reviewed_by: "MCP" }],
+    });
+    expect((await mcp("", {})).status).toBe(400);
+    expect((await mcp("/edits", { operation_no: "1" })).status).toBe(400);
+    expect((await mcp("/edits", { operation_no: op(1) })).status).toBe(404);
   });
 
   it("調べていない運行は 404、本文が不正なら 400", async () => {

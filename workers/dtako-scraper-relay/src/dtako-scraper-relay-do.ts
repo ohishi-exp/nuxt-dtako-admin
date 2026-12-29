@@ -1476,6 +1476,11 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     if (url.pathname === "/cron/dtako/etc-confirm" && request.method === "POST") {
       return this.handleCronDtakoEtcConfirm(request);
     }
+    // 「専用・高速ボタンの確認」を MCP から読む・印を付ける。認証は index.ts の /kintai-relay/net780-ways* 側
+    // (X-Alc-Proxy-Secret)。
+    if (/^\/cron\/net780-ways(\/edits|\/review)?$/.test(url.pathname) && request.method === "POST") {
+      return this.handleCronNet780Ways(request, url);
+    }
     // スクレイプ失敗の原本 (`{DTAKO_SCRAPE_R2_PREFIX}-errors/`) を**読むだけ**の 2 口
     // (Refs #1052)。`/cron/dtako/operation-zip` の隣に同じ流儀で置く — 認証は
     // index.ts の `/kintai-relay/scrape-error{s,-object}` 側 (X-Alc-Proxy-Secret) が
@@ -3550,6 +3555,17 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
   }
 
+  /** POST /cron/net780-ways{,/edits,/review} — MCP から。画面と同じ処理に、body の引数を渡すだけ。 */
+  private async handleCronNet780Ways(request: Request, url: URL): Promise<Response> {
+    const body = (await request.json()) as Record<string, unknown> & { comp_id: string };
+    const record = { compId: body.comp_id, viewerEmail: "MCP" } as TheearthSessionRecord;
+    if (url.pathname.endsWith("/review")) {
+      return this.handleNet780WayReview(record, new Request(url, { method: "PUT", body: JSON.stringify(body) }));
+    }
+    for (const key of ["month", "operation_no"]) url.searchParams.set(key, String(body[key] ?? ""));
+    return url.pathname.endsWith("/edits") ? this.handleNet780WayEdits(record, url) : this.handleNet780Ways(record, url);
+  }
+
   /** PUT /restraint-api/net780-ways/review — 確認候補に印 (確認済み・誤検知) とメモを付ける・直す・外す。 */
   private async handleNet780WayReview(record: TheearthSessionRecord, request: Request): Promise<Response> {
     const review = parseNet780Review(await request.json().catch(() => null));
@@ -3565,10 +3581,13 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       return Response.json({ review: null });
     }
     const known = await db
-      .prepare("SELECT 1 FROM net780_analyses WHERE comp_id = ? AND operation_no = ?")
-      .bind(record.compId, review.operationNo)
+      .prepare(
+        `SELECT 1 FROM net780_analyses, json_each(ways) w WHERE comp_id = ? AND operation_no = ?
+          AND json_extract(w.value, '$.button') = ? AND json_extract(w.value, '$.start') = ?`,
+      )
+      .bind(...key)
       .first();
-    if (!known) return dvrJsonError(404, "この運行はまだ調べていません");
+    if (!known) return dvrJsonError(404, "この運行に、そのボタンの操作がありません");
     const saved = {
       status: review.status,
       note: review.note,

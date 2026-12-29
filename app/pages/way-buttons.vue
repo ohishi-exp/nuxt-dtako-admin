@@ -70,7 +70,7 @@ const TABS = [
   { key: 'ignore', label: '無視' },
 ] as const
 const tab = ref<(typeof TABS)[number]['key']>('open')
-/** 北海道 (青森の下北半島は除く)。一般道でも 65km/h を超えて流れるので、印が無くても「無視」に入れる。 */
+/** 北海道 (青森の下北半島は除く。relay の `net780-review.ts` の `inHokkaido` と同じ)。一般道でも 65km/h を超えて流れるので、印が無くても「無視」に入れる。 */
 const inHokkaido = ({ lat, lon }: WayUse) => lat !== null && lon !== null && (lat > 41.56 || (lat > 41.35 && lon < 140.8))
 /** 今の区分。人が付けた印が先 */
 const statusOf = ({ way, review }: Candidate): (typeof TABS)[number]['key'] => review?.status ?? (inHokkaido(way) ? 'ignore' : 'open')

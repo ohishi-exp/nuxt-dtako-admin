@@ -289,6 +289,13 @@ export default {
       return handleEtcConfirm(request, env);
     }
 
+    // 「専用・高速ボタンの確認」の一覧・編集の差・印 (kyuyo-mcp の get_way_buttons / get_way_button_edits /
+    // set_way_button_mark)。印は D1 を書くので、書き込み権限の関門は kyuyo-mcp 側 (`mcp.write`)
+    const ways = /^\/kintai-relay\/net780-ways(\/edits|\/review)?$/.exec(url.pathname);
+    if (ways && request.method === "POST") {
+      return forwardReadOnlyToRelayDo(request, env, `/cron/net780-ways${ways[1] ?? ""}`);
+    }
+
     if (url.pathname === "/kintai-relay/scrape-errors" && request.method === "POST") {
       // スクレイプ失敗の原本 (`{DTAKO_SCRAPE_R2_PREFIX}-errors/`) の一覧 (Refs #1052)。
       // **読むだけ** — `/kintai-relay/operation-zip` と同じ read-only 診断の型
