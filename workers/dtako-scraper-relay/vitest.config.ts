@@ -30,6 +30,7 @@ export default defineConfig({
         'src/return-watch.ts',
         'src/net780-analysis.ts',
         'src/net780-watch.ts',
+        'src/net780-review.ts',
         'src/depot-distance.ts',
         'src/return-eta.ts',
         'src/jp-holiday.ts',

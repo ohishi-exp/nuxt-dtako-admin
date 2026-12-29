@@ -52,7 +52,8 @@ const SPLIT_ACCOUNTS = [
 
 /** `dispatchRestraintApi` と同じ method で叩く (判定は method を見ないが、判定を
  * 外した時にハンドラまで届いて 403 以外になることを陰性対照で確かめるため)。 */
-const SINGLE_COMP_ROUTES: Array<[method: "GET" | "POST", path: string]> = [
+const SINGLE_COMP_ROUTES: Array<[method: "GET" | "POST" | "PUT", path: string]> = [
+  ["PUT", "/restraint-api/net780-ways/review"],
   ["GET", "/restraint-api/kintai/diff"],
   ["POST", "/restraint-api/kintai/refresh/timecard"],
   ["POST", "/restraint-api/kintai/fetch"],

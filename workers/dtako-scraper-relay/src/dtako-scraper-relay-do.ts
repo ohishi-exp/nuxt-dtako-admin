@@ -201,6 +201,7 @@ import {
   pickWatchOperations,
 } from "./net780-watch";
 import highways from "./highways.json";
+import { parseNet780Review } from "./net780-review";
 import {
   annotateFoldStaleness,
   clearRunningPointer,
@@ -992,6 +993,7 @@ const KINTAI_SINGLE_COMP_PATHS = new Set([
   // NET780 の「専用」「高速」ボタンの判定 (対象の運行は社内のデジタコの運行)
   "/restraint-api/net780-ways",
   "/restraint-api/net780-ways/run",
+  "/restraint-api/net780-ways/review",
   // 上の口の写し (R2)
   "/restraint-api/kintai/archive",
   "/restraint-api/kintai/diff-cache",
@@ -3494,11 +3496,57 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       )
       .bind(record.compId, `${month}-01`, `${month}-32`)
       .all<{ operation_no: string; driver_cds: string; started_at: string; ended_at: string; ways: string | null; error: string | null }>();
+    const { results: reviews } = await db
+      .prepare(
+        `SELECT operation_no, button, start, status, note, reviewed_by, reviewed_at FROM net780_way_reviews
+          WHERE comp_id = ? AND operation_no IN
+            (SELECT operation_no FROM net780_analyses WHERE comp_id = ? AND started_at >= ? AND started_at < ?)`,
+      )
+      .bind(record.compId, record.compId, `${month}-01`, `${month}-32`)
+      .all();
     return Response.json({
       month,
       highway_year: highways.year,
+      reviews,
       operations: results.map((r) => ({ ...r, driver_cds: JSON.parse(r.driver_cds), ways: r.ways && JSON.parse(r.ways) })),
     });
+  }
+
+  /** PUT /restraint-api/net780-ways/review — 確認候補に印 (確認済み・誤検知) とメモを付ける・直す・外す。 */
+  private async handleNet780WayReview(record: TheearthSessionRecord, request: Request): Promise<Response> {
+    const review = parseNet780Review(await request.json().catch(() => null));
+    if ("error" in review) return dvrJsonError(400, review.error);
+    const db = this.env.DTAKO_DB;
+    if (!db) return dvrJsonError(503, "DTAKO_DB の binding がありません");
+    const key = [record.compId, review.operationNo, review.button, review.start];
+    if (review.status === null) {
+      await db
+        .prepare("DELETE FROM net780_way_reviews WHERE comp_id = ? AND operation_no = ? AND button = ? AND start = ?")
+        .bind(...key)
+        .run();
+      return Response.json({ review: null });
+    }
+    const known = await db
+      .prepare("SELECT 1 FROM net780_analyses WHERE comp_id = ? AND operation_no = ?")
+      .bind(record.compId, review.operationNo)
+      .first();
+    if (!known) return dvrJsonError(404, "この運行はまだ調べていません");
+    const saved = {
+      status: review.status,
+      note: review.note,
+      reviewed_by: record.viewerEmail ?? null,
+      reviewed_at: new Date().toISOString(),
+    };
+    await db
+      .prepare(
+        `INSERT INTO net780_way_reviews (comp_id, operation_no, button, start, status, note, reviewed_by, reviewed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (comp_id, operation_no, button, start) DO UPDATE SET
+           status = excluded.status, note = excluded.note, reviewed_by = excluded.reviewed_by, reviewed_at = excluded.reviewed_at`,
+      )
+      .bind(...key, saved.status, saved.note, saved.reviewed_by, saved.reviewed_at)
+      .run();
+    return Response.json({ review: { operation_no: review.operationNo, button: review.button, start: review.start, ...saved } });
   }
 
   /** 運行NO から直接選んで (検索せずに) zip を取る。取れない・別の運行の zip なら `null`、session 切れは投げる。 */
@@ -6517,6 +6565,9 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
     if (url.pathname === "/restraint-api/net780-ways" && request.method === "GET") {
       return this.handleNet780Ways(record!, url);
+    }
+    if (url.pathname === "/restraint-api/net780-ways/review" && request.method === "PUT") {
+      return this.handleNet780WayReview(record!, request);
     }
     if (url.pathname === "/restraint-api/net780-ways/run" && request.method === "POST") {
       // 画面の「今すぐ調べる」。theearth のログインを持つ会社の DO へ渡す (会社はセッションから。本文の値は使わない)

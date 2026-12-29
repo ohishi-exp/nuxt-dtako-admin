@@ -29,6 +29,7 @@ describe('/way-buttons', () => {
     const w = await open(async () => ({
       month: '2026-01',
       highway_year: 2025,
+      reviews: [],
       operations: [
         { ...op, driver_cds: ['11', '12'], ways: [way('candidate', 98.5), way('ok', 0), way('record', 2)] },
         { ...op, operation_no: '2', driver_cds: ['13'], ways: null, error: '一覧にありません' },
@@ -39,7 +40,7 @@ describe('/way-buttons', () => {
     const rows = w.findAll('tbody tr')
     expect(rows).toHaveLength(1)
     expect(rows[0]!.findAll('td').map(td => td.text().replace(/\s+/g, ' '))).toEqual([
-      '2026-01-05 09:01:40', '山田 太郎・12', '専用', '62 km/h', '80 km/h', '1分39秒', '経路 押した地点', '詳細',
+      '2026-01-05 09:01:40', '山田 太郎・12', '専用', '62 km/h', '80 km/h', '1分39秒', '経路 押した地点', '詳細', '確認済み 誤検知',
     ])
     expect(rows[0]!.findAll('a').map(a => a.attributes('href'))).toEqual([
       'https://www.google.com/maps?q=35,139', `/operations/${op.operation_no}`,
@@ -59,7 +60,7 @@ describe('/way-buttons', () => {
     const w = await open(async (url?: string, opts?: { body?: unknown }) => {
       calls.push([url!, opts?.body])
       if (refuse) throw new Error('いま調べている最中です')
-      return { month: '2026-01', highway_year: 2025, operations: [] }
+      return { month: '2026-01', highway_year: 2025, reviews: [], operations: [] }
     })
     await w.find('[data-test="run"]').trigger('click')
     await flushPromises()
@@ -72,6 +73,54 @@ describe('/way-buttons', () => {
     await flushPromises()
     expect(calls.at(-1)).toEqual(['/restraint-api/net780-ways/run', { date: '2026-01-17' }])
     expect(w.find('[data-test="run-message"]').text()).toBe('いま調べている最中です')
+  })
+
+  it('確認済み・誤検知を付けると区分が移り、後から直せて、未確認にも戻せる', async () => {
+    const sent: unknown[] = []
+    let fail = false
+    const w = await open(async (url?: string, opts?: { body?: any }) => {
+      if (url!.endsWith('/review')) {
+        if (fail) throw new Error('保存できません')
+        sent.push(opts!.body)
+        const { status, note, ...target } = opts!.body
+        return { review: status && { ...target, status, note, reviewed_by: 'a@example.com', reviewed_at: '2026-01-06T00:00:00Z' } }
+      }
+      return { month: '2026-01', highway_year: 2025, reviews: [], operations: [{ ...op, driver_cds: ['11'], ways: [way('candidate', 98.5)] }] }
+    })
+    const target = { operation_no: op.operation_no, button: '専用', start: '2026-01-05 09:01:40' }
+    const counts = () => ['open', 'confirmed', 'false_positive'].map(k => w.find(`[data-test="tab-${k}"]`).text().match(/\d+/)![0]).join()
+    const press = async (name: string) => {
+      await w.find(`[data-test="${name}"]`).trigger('click')
+      await flushPromises()
+    }
+    expect(counts()).toBe('1,0,0')
+
+    await press('false-positive')
+    expect(counts()).toBe('0,0,1')
+    expect(w.findAll('tbody tr')).toHaveLength(0)
+
+    await press('tab-false_positive')
+    vi.stubGlobal('prompt', () => '西名阪')
+    await press('note')
+    expect(w.find('[data-test="review"]').text()).toMatch(/^西名阪\s+\(a@example.com 2026\/1\/6 9:00:00\)$/)
+
+    fail = true
+    await press('confirm')
+    expect(w.find('[data-test="save-error"]').text()).toBe('保存できません')
+    expect(counts()).toBe('0,0,1')
+
+    fail = false
+    await press('confirm')
+    expect(counts()).toBe('0,1,0')
+    await press('tab-confirmed')
+    await press('reopen')
+    expect(counts()).toBe('1,0,0')
+    expect(sent).toEqual([
+      { ...target, status: 'false_positive', note: '' },
+      { ...target, status: 'false_positive', note: '西名阪' },
+      { ...target, status: 'confirmed', note: '西名阪' },
+      { ...target, status: null, note: '' },
+    ])
   })
 
   it('読めなければ理由を出し、0 件とは出さない', async () => {

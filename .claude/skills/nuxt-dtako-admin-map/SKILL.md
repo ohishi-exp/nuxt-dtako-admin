@@ -1704,6 +1704,7 @@ autofill の手がかりとして要る。
 - **判定は `net780-analysis.ts`**。道路は国土数値情報 N06 + OSM (`highways.json`、年 1 回 `scripts/highways/build.mjs` で更新)。
   **N06 だけだと有明海沿岸道路・島原道路などの専用道が抜け、正しい操作が候補に出る**。普通のバイパスは載せない (一般道扱いで正しい)。
   候補は「一度も専用道に乗らなかった」操作だけ (`partial` = 手前で押した・切り忘れは出さない)
+- 人が付ける印 (確認済み・誤検知・メモ) は D1 `net780_way_reviews` (`PUT /restraint-api/net780-ways/review`)。判定とは別の表なので、判定し直しても残る
 - 画面の「経路」は `WayButtonTrack.vue` が R2 の zip から `EventSpeedMapPanel` で出す (zip は 7 日で消えるので、その後は出ない)
 - 結果は D1 `net780_analyses`。`ways` = 判定、`origin` = 車載器の元の時刻 (編集後の行と比べる材料。まだ画面は使っていない)
 - **NET780 ビューアの wasm は `.spd` の初速を足していない**ので、relay の解析より速度が低めに出る
