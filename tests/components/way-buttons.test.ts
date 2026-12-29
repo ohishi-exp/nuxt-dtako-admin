@@ -196,6 +196,51 @@ describe('/way-buttons', () => {
     w.unmount()
   })
 
+  it('モーダルに 1 秒とどまった運行だけ、後からの編集を比べて出す。比べ終えた運行は読み直さず、失敗は開き直すと読み直す', async () => {
+    vi.useFakeTimers()
+    const read: string[] = []
+    const s = (name: string, a: string, b: string) => [name, `2026-01-05 ${a}`, `2026-01-05 ${b}`]
+    const answers: Record<string, unknown[]> = {
+      1: [
+        { kind: 'changed', origin: s('専用', '09:00:00', '09:30:00'), now: s('高速', '09:00:00', '09:30:00') },
+        { kind: 'removed', origin: s('降し', '10:00:00', '10:10:00'), now: null },
+        { kind: 'added', origin: null, now: s('積み', '11:00:00', '11:10:00') },
+        { kind: 'moving', origin: null, now: s('休憩', '12:00:00', '13:00:00'), moving_secs: 600 },
+      ],
+      3: [],
+    }
+    const w = await open(async (url?: string, opts?: { query?: any }) => {
+      if (!url!.endsWith('/edits')) return { month: '2026-01', highway_year: 2025, reviews: [], operations: ['1', '2', '3', '4'].map(operation_no => ({ ...op, operation_no, driver_cds: ['11'], ways: [way('candidate', 9)] })) }
+      const no = opts!.query.operation_no as string
+      read.push(no)
+      if (!answers[no]) throw new Error('読めません')
+      return { edits: answers[no] }
+    })
+    const show = async (i: number, ms: number) => {
+      await w.findAll('[data-test="track"]')[i]!.trigger('click')
+      await vi.advanceTimersByTimeAsync(ms)
+      await flushPromises()
+      return w.find('[data-test="edits"]').text()
+    }
+    expect(await show(0, 999)).toContain('確認中')
+    expect(await show(1, 999)).toContain('確認中')
+    expect(read).toEqual([])
+    expect(await show(0, 1000)).toContain('4 件')
+    expect(w.findAll('[data-test="edits"] li').map(li => li.text())).toEqual([
+      '「専用」01-05 09:00:00 〜 01-05 09:30:00 → 「高速」01-05 09:00:00 〜 01-05 09:30:00',
+      '「降し」01-05 10:00:00 〜 01-05 10:10:00 が消えている',
+      '「積み」01-05 11:00:00 〜 01-05 11:10:00 は車載器の記録に無い',
+      '「休憩」01-05 12:00:00 〜 01-05 13:00:00 の間に 10分0秒 動いている',
+    ])
+    expect(await show(2, 1000)).toContain('見つかりません')
+    expect(await show(3, 1000)).toContain('比べられませんでした (読めません')
+    await show(0, 1000)
+    await show(3, 1000)
+    expect(read).toEqual(['1', '3', '4', '4'])
+    w.unmount()
+    vi.useRealTimers()
+  })
+
   it('読めなければ理由を出し、0 件とは出さない', async () => {
     const w = await open(async () => { throw new Error('boom') })
     expect(w.find('[data-test="error"]').text()).toBe('boom')

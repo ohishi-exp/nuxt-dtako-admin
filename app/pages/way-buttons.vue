@@ -165,6 +165,37 @@ function onKeydown(e: KeyboardEvent) {
 onMounted(() => window.addEventListener('keydown', onKeydown, true))
 onUnmounted(() => window.removeEventListener('keydown', onKeydown, true))
 
+type Span = [name: string, start: string, end: string]
+/** 車載器の元の記録と、社内のデジタコの今の行との差 (relay `net780-edits.ts`) */
+interface WayEdit { kind: 'changed' | 'added' | 'removed' | 'moving', origin: Span | null, now: Span | null, moving_secs?: number }
+/** 比べ終わった運行。文字列 = 比べられなかった理由。社内の DB が重いので、同じ運行は 1 回しか読まない */
+const edits = ref(new Map<string, WayEdit[] | string>())
+/** ↑↓ で通り過ぎた運行は読まない */
+const EDITS_DELAY_MS = 1000
+let editsTimer: ReturnType<typeof setTimeout> | undefined
+watch(() => opened.value?.op.operation_no, (no) => {
+  clearTimeout(editsTimer)
+  if (no && !Array.isArray(edits.value.get(no))) editsTimer = setTimeout(loadEdits, EDITS_DELAY_MS, no)
+})
+onUnmounted(() => clearTimeout(editsTimer))
+async function loadEdits(operationNo: string) {
+  try {
+    const res = await $fetch<{ edits: WayEdit[] }>('/restraint-api/net780-ways/edits', { query: { operation_no: operationNo }, headers: viewerHeaders() })
+    edits.value.set(operationNo, res.edits)
+  }
+  catch (e) {
+    edits.value.set(operationNo, describeCaughtError(e, '開き直すともう一度比べます'))
+  }
+}
+const openedEdits = computed(() => opened.value && edits.value.get(opened.value.op.operation_no))
+function editText({ kind, origin, now, moving_secs: secs }: WayEdit): string {
+  const text = ([name, start, end]: Span) => `「${name}」${start.slice(5)} 〜 ${end.slice(5)}`
+  if (kind === 'changed') return `${text(origin!)} → ${text(now!)}`
+  if (kind === 'removed') return `${text(origin!)} が消えている`
+  if (kind === 'added') return `${text(now!)} は車載器の記録に無い`
+  return `${text(now!)} の間に ${duration(secs!)} 動いている`
+}
+
 const analyzed = computed(() => data.value?.operations.filter(o => o.ways).length ?? 0)
 const waiting = computed(() => data.value?.operations.filter(o => !o.ways && !o.error).length ?? 0)
 const failed = computed(() => data.value?.operations.filter(o => !o.ways && o.error) ?? [])
@@ -414,6 +445,19 @@ onMounted(() => {
         </UButton>
         <span class="text-sm" data-test="opened-review">{{ TABS.find(t => t.key === statusOf(opened!))!.label }}{{ !opened.review && statusOf(opened) === 'ignore' ? ' (北海道のため自動)' : '' }} {{ opened.review?.note }}</span>
         <span v-if="saveError" class="text-sm text-red-600 dark:text-red-400" data-test="opened-error">{{ saveError }}</span>
+      </div>
+      <div class="px-3 pb-2 text-sm" data-test="edits">
+        <span v-if="!openedEdits" class="text-gray-500">後からの編集: 確認中…</span>
+        <span v-else-if="typeof openedEdits === 'string'" class="text-gray-500">後からの編集: 比べられませんでした ({{ openedEdits }})</span>
+        <span v-else-if="!openedEdits.length" class="text-gray-500">後からの編集: 見つかりません (この運行のボタンと休憩・休息)</span>
+        <template v-else>
+          <span class="font-bold text-amber-600 dark:text-amber-400">後からの編集らしい所: {{ openedEdits.length }} 件 (この運行全体)</span>
+          <ul class="max-h-28 overflow-y-auto">
+            <li v-for="(e, i) in openedEdits" :key="i">
+              {{ editText(e) }}
+            </li>
+          </ul>
+        </template>
       </div>
     </WayButtonTrack>
   </div>

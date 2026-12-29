@@ -129,7 +129,7 @@ function setup(zips: Record<string, ArrayBuffer | Error | undefined>) {
   const get = (month: string): Promise<Response> => relay.handleNet780Ways({ compId: COMP }, new URL(`https://x/?month=${month}`));
   const review = (body: unknown, viewerEmail = "a@example.com"): Promise<Response> =>
     relay.handleNet780WayReview({ compId: COMP, viewerEmail }, new Request("https://x/", { method: "PUT", body: JSON.stringify(body) }));
-  return { review, db, bucket, store, read, post, drain, call, rows, get };
+  return { relay, review, db, bucket, store, read, post, drain, call, rows, get };
 }
 /** 中身の違う zip (内容のハッシュが保存先になる) */
 const zip = (n: number) => new Uint8Array([n]).buffer;
@@ -306,6 +306,37 @@ describe("GET /restraint-api/net780-ways", () => {
     });
     expect(((await (await get("2026-02")).json()) as { operations: unknown[] }).operations).toEqual([]);
     expect((await get("2026-13")).status).toBe(400);
+  });
+});
+
+describe("GET /restraint-api/net780-ways/edits", () => {
+  const edits = (relay: Record<string, any>, no = op(3)): Promise<Response> =>
+    relay.handleNet780WayEdits({ compId: COMP }, new URL(`https://x/?operation_no=${no}`));
+
+  it("その運行の日だけを 1 日ずつ読み、元の記録との差を返す", async () => {
+    const { relay, call, read, db } = setup({ [op(3)]: zip(3) });
+    await call();
+    db.exec(`UPDATE net780_analyses SET origin = '[["積み","2026-01-19 06:00:00","2026-01-19 06:10:00"]]'`);
+    read.mockClear();
+    read.mockImplementation(async (path: string) =>
+      Response.json({ events: path.endsWith("2026-01-19") ? [{ source: "dtako_events", unko_no: `${op(3)}1`, state: "積み", datetime: "2026-01-19 06:00:00", end_datetime: "2026-01-19 06:30:00" }] : [] }),
+    );
+    expect(await (await edits(relay)).json()).toEqual({
+      operation_no: op(3),
+      edits: [{ kind: "changed", origin: ["積み", "2026-01-19 06:00:00", "2026-01-19 06:10:00"], now: ["積み", "2026-01-19 06:00:00", "2026-01-19 06:30:00"] }],
+    });
+    expect(read.mock.calls.map((c) => c[0])).toEqual(["18", "19", "20"].map((d) => `/api/kintai/day-events?driver=11&date=2026-01-${d}`));
+
+    read.mockImplementation(async () => Response.json({ events: [] }));
+    expect((await edits(relay)).status).toBe(404);
+    read.mockImplementation(async () => new Response("x", { status: 502 }));
+    expect((await edits(relay)).status).toBe(502);
+  });
+
+  it("運行NO の形が違えば 400、調べていない運行は 404", async () => {
+    const { relay } = setup({});
+    expect((await edits(relay, "1")).status).toBe(400);
+    expect((await edits(relay)).status).toBe(404);
   });
 });
 
