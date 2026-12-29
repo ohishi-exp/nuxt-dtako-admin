@@ -26,7 +26,7 @@ import urllib.request
 import zipfile
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
-from datetime import date
+from datetime import datetime, timedelta, timezone
 
 #: 時間のかかる順 (並列で流すとき、重いものを先に始める)
 REGIONS = {
@@ -290,7 +290,9 @@ def main():
         with open(f"{out}/{x}_{y}.json", "w", encoding="utf8") as f:
             json.dump({"roads": [roads[k] for k in sorted(roads)]}, f, ensure_ascii=False, separators=(",", ":"))
     with open(f"{out}/index.json", "w", encoding="utf8") as f:
-        json.dump({"version": f"{date.today()} (規制 {target['targetMonth']})", "roads": total, "police": police}, f, ensure_ascii=False)
+        # relay はこの文字が変わったときだけ過去の操作を引き直すので、同じ日の 2 回目でも変わるよう時刻まで入れる
+        now = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M")
+        json.dump({"version": f"{now} (規制 {target['targetMonth']})", "roads": total, "police": police}, f, ensure_ascii=False)
     print(f"{target['targetMonth']} の規制、{len(tiles)} 枚、最大 {max(os.path.getsize(p) for p in glob.glob(out + '/*.json')) / 1e6:.1f}MB")
 
 
