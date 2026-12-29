@@ -28,15 +28,16 @@ from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from datetime import date
 
+#: 時間のかかる順 (並列で流すとき、重いものを先に始める)
 REGIONS = {
-    "hokkaido": ["hokkaido"],
-    "tohoku": ["aomori", "iwate", "miyagi", "akita", "yamagata", "fukushima"],
-    "kanto": ["ibaraki", "tochigi", "gumma", "saitama", "chiba", "tokyo", "kanagawa", "yamanashi"],
     "chubu": ["niigata", "toyama", "ishikawa", "fukui", "yamanashi", "nagano", "gifu", "shizuoka", "aichi"],
-    "kansai": ["mie", "shiga", "kyoto", "osaka", "hyogo", "nara", "wakayama"],
-    "chugoku": ["tottori", "shimane", "okayama", "hiroshima", "yamaguchi"],
-    "shikoku": ["tokushima", "kagawa", "ehime", "kochi"],
+    "kanto": ["ibaraki", "tochigi", "gumma", "saitama", "chiba", "tokyo", "kanagawa", "yamanashi"],
     "kyushu": ["fukuoka", "saga", "nagasaki", "kumamoto", "oita", "miyazaki", "kagoshima", "okinawa"],
+    "kansai": ["mie", "shiga", "kyoto", "osaka", "hyogo", "nara", "wakayama"],
+    "tohoku": ["aomori", "iwate", "miyagi", "akita", "yamagata", "fukushima"],
+    "chugoku": ["tottori", "shimane", "okayama", "hiroshima", "yamaguchi"],
+    "hokkaido": ["hokkaido"],
+    "shikoku": ["tokushima", "kagawa", "ehime", "kochi"],
 }
 CLASSES = {"trunk", "primary", "secondary", "tertiary"}
 JARTIC = "https://www.jartic.or.jp/d/opendata"

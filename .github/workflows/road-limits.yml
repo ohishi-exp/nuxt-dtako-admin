@@ -52,7 +52,8 @@ jobs:
           print(f"人の決めた道 {len(out)} 件")
           PY
       - name: 作る
-        run: JOBS=2 DECISIONS="$RUNNER_TEMP/decisions.json" python scripts/road-limits/build.py "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
+        # 1 地方 1.5〜2.2GB (実測)。4 並列でも runner の 16GB に収まる
+        run: JOBS=4 DECISIONS="$RUNNER_TEMP/decisions.json" python scripts/road-limits/build.py "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
       - name: R2 に置く (index.json は最後。途中で落ちても、relay は前の版のまま動く)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -62,6 +63,6 @@ jobs:
           cd "$RUNNER_TEMP/out"
           put() { "$RUNNER_TEMP/w/node_modules/.bin/wrangler" r2 object put "dtako-uploads/road-limits/$1" --file "$1" --content-type application/json --remote >/dev/null; }
           export -f put
-          ls | grep -v '^index.json$' | xargs -P 6 -I{} bash -c 'set -e; for i in 1 2 3; do put "$1" && exit 0; sleep 5; done; echo "::error::$1 を置けませんでした"; exit 1' _ {}
+          ls | grep -v '^index.json$' | xargs -P 16 -I{} bash -c 'set -e; for i in 1 2 3; do put "$1" && exit 0; sleep 5; done; echo "::error::$1 を置けませんでした"; exit 1' _ {}
           put index.json
           cat index.json
