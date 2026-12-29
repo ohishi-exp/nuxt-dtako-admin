@@ -88,12 +88,17 @@ function setup(zips: Record<string, ArrayBuffer | Error | undefined>) {
     },
     DTAKO_CONFIG_KV: { get: async (k: string) => (k === "dtako_accounts" ? JSON.stringify([{ comp_id: COMP, tenant_id: "t", user_name: "u", user_pass: "p" }]) : null) },
   };
-  const waits: Promise<unknown>[] = [];
-  const ctx = {
-    setWebSocketAutoResponse: () => {},
-    storage: { get: async () => undefined, put: async () => {}, delete: async () => {} },
-    waitUntil: (p: Promise<unknown>) => waits.push(p),
+  const store = new Map<string, unknown>();
+  let alarm: number | null = null;
+  const storage = {
+    get: async (k: string) => structuredClone(store.get(k)),
+    put: async (k: string, v: unknown) => void store.set(k, structuredClone(v)),
+    delete: async (k: string) => store.delete(k),
+    list: async ({ prefix = "" } = {}) => new Map([...store].filter(([k]) => k.startsWith(prefix))),
+    getAlarm: async () => alarm,
+    setAlarm: async (t: number) => void (alarm = t),
   };
+  const ctx = { setWebSocketAutoResponse: () => {}, storage, waitUntil: () => {} };
   const relay = new DtakoScraperRelayDO(ctx as never, env as never) as unknown as Record<string, any>;
   const read = vi.fn(async (path: string) => Response.json({ items: LIST[path.slice(-10)] ?? [] }));
   relay.kintaiReaderFor = async () => ({ read });
@@ -103,14 +108,26 @@ function setup(zips: Record<string, ArrayBuffer | Error | undefined>) {
     if (z instanceof ArrayBuffer) return z;
     throw z ?? new Error("HTTP 503");
   });
-  const call = async (body: unknown = { comp_id: COMP }) => {
-    const res: Response = await relay.fetch(new Request("https://relay.internal/cron/net780-watch", { method: "POST", body: JSON.stringify(body) }));
-    await Promise.all(waits);
+  const post = (body: unknown = { comp_id: COMP }): Promise<Response> =>
+    relay.fetch(new Request("https://relay.internal/cron/net780-watch", { method: "POST", body: JSON.stringify(body) }));
+  /** 予約された alarm を、無くなるまで回す (回した数を返す)。 */
+  const drain = async () => {
+    let n = 0;
+    for (; alarm !== null && n < 20; n++) {
+      alarm = null;
+      await relay.alarm();
+    }
+    return n;
+  };
+  const call = async (body?: unknown) => {
+    vi.setSystemTime(Date.now() + 1); // 受け付けの時刻を回ごとに分ける
+    const res = await post(body);
+    await drain();
     return res;
   };
   const rows = () => db.all("SELECT * FROM net780_analyses ORDER BY ended_at DESC");
   const get = (month: string): Promise<Response> => relay.handleNet780Ways({ compId: COMP }, new URL(`https://x/?month=${month}`));
-  return { db, bucket, read, call, rows, get };
+  return { db, bucket, store, read, post, drain, call, rows, get };
 }
 /** 中身の違う zip (内容のハッシュが保存先になる) */
 const zip = (n: number) => new Uint8Array([n]).buffer;
@@ -140,7 +157,7 @@ describe("POST /cron/net780-watch", () => {
     ]);
     // 取った zip は 7 日の期限つきで目録に載る
     expect(db.all("SELECT operation_no, driver_cd1, expires_at FROM dtako_uploads ORDER BY operation_no DESC")).toMatchObject([
-      { operation_no: op(3), driver_cd1: "11", expires_at: "2026-01-27T00:00:00.000Z" },
+      { operation_no: op(3), driver_cd1: "11", expires_at: "2026-01-27T00:00:00.001Z" },
       { operation_no: op(2) },
     ]);
     expect(bucket.size).toBe(4);
@@ -176,29 +193,48 @@ describe("POST /cron/net780-watch", () => {
     expect(bucket.size).toBe(0);
   });
 
-  it("ログインし直しても切れたら打ち切り、回数に数えない。時間切れなら新しい運行に着手しない", async () => {
+  it("ログインし直しても切れたら打ち切り、回数に数えない (続きも積まない)", async () => {
     const lost = setup({ [op(3)]: new VenusSessionExpiredError("切れました") });
     await lost.call();
     expect(lost.rows().map((r) => r.attempts)).toEqual([0, 0, 0]);
 
-    const slow = setup({ [op(3)]: zip(3) });
-    vi.mocked(downloadNet780Zip).mockImplementation(async () => {
-      vi.setSystemTime(NOW.getTime() + NET780_WATCH_BUDGET_MS);
-      return zip(3);
+  });
+
+  it("時間切れなら続きを積み、一覧は読み直さず、失敗した運行を繰り返さずに最後まで進む", async () => {
+    const { post, drain, read, rows } = setup({});
+    vi.mocked(downloadNet780Zip).mockImplementation(async (_jar, [t]) => {
+      vi.setSystemTime(Date.now() + NET780_WATCH_BUDGET_MS);
+      if (t.operationNo === op(2)) throw new Error("HTTP 503");
+      return zip(Number(t.operationNo.at(-1)));
     });
-    await slow.call();
-    expect(slow.rows().map((r) => r.attempts)).toEqual([1, 0, 0]);
+    await post();
+    expect(await drain()).toBe(3); // 1 回の alarm で 1 運行ずつ
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(downloads()).toEqual([op(3), op(2), op(1)]);
+    expect(rows().map((r) => [r.attempts, r.ways !== null])).toEqual([[1, true], [1, false], [1, true]]);
+  });
+
+  it("走行中に DO が片付けられても積み直さず、残りは次の回が拾う", async () => {
+    const { store, drain, post, call, rows } = setup({ [op(3)]: zip(3) });
+    await post();
+    store.set("scrape-running", (store.get("scrape-queue") as unknown[])[0]);
+    store.set("scrape-queue", []);
+    expect(await drain()).toBe(1);
+    expect(rows()).toEqual([]);
+    expect((await call()).status).toBe(202);
+    expect(rows()).toHaveLength(3);
   });
 
   it("期限の過ぎた zip だけを R2 と目録から消す。解析の結果は残す", async () => {
     const { call, db, bucket, rows } = setup({ [op(3)]: zip(3) });
+    const expiry = Date.now() + 1 + 7 * 86_400_000;
     await call();
     db.exec(`INSERT INTO dtako_uploads (dataset, comp_id, operation_no, r2_key, uploaded_at, operation_count) VALUES ('net780', '${COMP}', 'kept', 'kept.zip', 't', 1)`);
     bucket.set("kept.zip", zip(0));
-    vi.setSystemTime(NOW.getTime() + 7 * 86_400_000);
+    vi.setSystemTime(expiry - 1); // call が 1ms 進める
     await call();
     expect(db.all("SELECT operation_no FROM dtako_uploads")).toHaveLength(2); // ちょうど 7 日はまだ消さない
-    vi.setSystemTime(NOW.getTime() + 7 * 86_400_000 + 1);
+    vi.setSystemTime(expiry);
     await call();
     expect(db.all("SELECT operation_no FROM dtako_uploads")).toEqual([{ operation_no: "kept" }]);
     expect([...bucket.keys()]).toEqual(["kept.zip"]);
@@ -218,11 +254,18 @@ describe("POST /cron/net780-watch", () => {
     expect(rows().at(-1)).toMatchObject({ operation_no: op(1), attempts: 6, error: null });
   });
 
-  it("走っている間は重ねて始めない (409)。終わればまた始められる", async () => {
-    const { call } = setup({});
-    const [first, second] = await Promise.all([call(), call()]);
-    expect([first.status, second.status]).toEqual([202, 409]);
-    expect((await call()).status).toBe(202);
+  it("待っている間も走っている間も重ねて始めない (409)。終わればまた始められる", async () => {
+    const { post, drain } = setup({});
+    expect((await post()).status).toBe(202);
+    expect((await post()).status).toBe(409);
+    let during = 0;
+    vi.mocked(downloadNet780Zip).mockImplementation(async () => {
+      during = (await post()).status;
+      throw new Error("HTTP 503");
+    });
+    await drain();
+    expect(during).toBe(409);
+    expect((await post()).status).toBe(202);
   });
 
   it("知らない会社・暦にない日・先の日は 400", async () => {

@@ -219,7 +219,9 @@ import {
   SCRAPE_JOB_ORDER_KEY,
   SCRAPE_QUEUE_KEY,
   setRunningPointer,
+  hasNet780Watch,
   type QueuedEtcCardRescanItem,
+  type QueuedNet780WatchItem,
   type QueuedScrapeItem,
   type ScrapeJobEtcConfirmPatch,
   type ScrapeJobFoldPatch,
@@ -3289,11 +3291,9 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     return { ope_no: item.opeNo, status: "archived", bytes: zip.byteLength, zip };
   }
 
-  /** [`runNet780Watch`] が走っている間 true (定期実行と画面の「今すぐ調べる」を重ねない)。 */
-  private net780WatchRunning = false;
-
   /**
-   * POST /cron/net780-watch — body `{comp_id, date?}`。受理だけ返し、本体は [`runNet780Watch`]。
+   * POST /cron/net780-watch — body `{comp_id, date?}`。`scrape-queue` に積んで受理だけ返し、
+   * 本体は `alarm()` から [`runNet780Watch`]。待っているか走っている間は重ねない (409)。
    * `date` (画面で日を選んだとき) があれば、その日に帰庫した運行だけを調べる。
    */
   private async handleCronNet780Watch(request: Request): Promise<Response> {
@@ -3307,19 +3307,27 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     }
     const account = await this.resolveAccount(compId);
     if (!account) return dvrJsonError(400, `comp_id=${compId} が DTAKO_ACCOUNTS に見つかりません`);
-    const reader = await this.kintaiReaderFor(compId);
-    const db = this.env.DTAKO_DB;
-    if (!reader || !db) return dvrJsonError(503, "勤怠 Worker か DTAKO_DB の binding がありません");
-    if (this.net780WatchRunning) return dvrJsonError(409, "いま調べている最中です。終わってからもう一度押してください");
-    this.net780WatchRunning = true;
-    this.ctx.waitUntil(
-      this.runNet780Watch(account, reader, db, date)
-        .catch((err) => console.error(JSON.stringify({ net780_watch: "error", comp_id: compId, error: describeUnknownError(err) })))
-        .finally(() => {
-          this.net780WatchRunning = false;
-        }),
-    );
+    if (await hasNet780Watch(this.ctx.storage)) {
+      return dvrJsonError(409, "いま調べている最中です。終わってからもう一度押してください");
+    }
+    const acceptedAt = new Date().toISOString();
+    await pushScrapeQueueItem(this.ctx.storage, { kind: "net780_watch", jobKey: "net780-watch", compId, date, acceptedAt });
     return Response.json({ accepted: true, comp_id: compId }, { status: 202 });
+  }
+
+  /** `scrape-queue` から pop した 1 件 (`alarm()` から)。時間切れで残りがあれば、続きを積み直す。 */
+  private async runQueuedNet780Watch(item: QueuedNet780WatchItem): Promise<void> {
+    try {
+      const account = await this.resolveAccount(item.compId);
+      const reader = await this.kintaiReaderFor(item.compId);
+      const db = this.env.DTAKO_DB;
+      if (!account || !reader || !db) throw new Error("theearth のアカウント・勤怠 Worker・DTAKO_DB のどれかがありません");
+      if (await this.runNet780Watch(account, reader, db, item)) {
+        await pushScrapeQueueItem(this.ctx.storage, { ...item, resume: true });
+      }
+    } catch (err) {
+      console.error(JSON.stringify({ net780_watch: "error", comp_id: item.compId, error: describeUnknownError(err) }));
+    }
   }
 
   /**
@@ -3327,12 +3335,18 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
    * (運行の選び方は `net780-watch.ts`、判定は `net780-analysis.ts`)。
    *
    * `scrapeQueue` には **1 運行ずつ**積む — まとめて 1 つの job にすると、その間ほかの処理を待たせる。
+   * 時間切れで残りがあれば true (呼び手が続きを積む)。
    */
-  private async runNet780Watch(account: DtakoAccountRaw, reader: KintaiReader, db: D1Database, date: string | null): Promise<void> {
+  private async runNet780Watch(
+    account: DtakoAccountRaw,
+    reader: KintaiReader,
+    db: D1Database,
+    { date, acceptedAt, resume }: QueuedNet780WatchItem,
+  ): Promise<boolean> {
     const startedMs = Date.now();
     const expired = await this.deleteExpiredNet780Zips(db, account.comp_id, new Date(startedMs).toISOString());
     // 一覧は 1 日ずつ順に読む (社内の DB に重い読みを並べない)。読めない日があっても、覚えている残りは進める
-    for (const day of date ? [date] : net780WatchDays(new Date(startedMs))) {
+    for (const day of resume ? [] : date ? [date] : net780WatchDays(new Date(startedMs))) {
       try {
         const res = await reader.read(`/api/kintai/reading-dates?date=${day}`);
         if (!res.ok) throw new Error(`reading-dates が ${res.status} を返しました`);
@@ -3345,7 +3359,8 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     const { results: pending } = await db
       .prepare(
         `SELECT operation_no, driver_cds, ended_at FROM net780_analyses
-          WHERE comp_id = ? AND ways IS NULL AND attempts < ? AND ended_at >= ? AND ended_at < ? ORDER BY ended_at DESC`,
+          WHERE comp_id = ? AND ways IS NULL AND attempts < ? AND ended_at >= ? AND ended_at < ?
+            AND (attempts = 0 OR updated_at < ?) ORDER BY ended_at DESC`,
       )
       .bind(
         account.comp_id,
@@ -3353,6 +3368,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
         date ? Number.MAX_SAFE_INTEGER : NET780_WATCH_MAX_ATTEMPTS,
         date ?? jstDaysAgo(new Date(startedMs), NET780_WATCH_DAYS),
         date ? `${date} 99` : "9999",
+        acceptedAt, // 続きの回で、さっき失敗した運行を繰り返さない
       )
       .all<Net780PendingRow>();
 
@@ -3360,6 +3376,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
     const jobState = this.makeTheearthLoginJobState();
     let tried = 0;
     let failed = 0;
+    let sessionLost = false;
     for (const op of pending) {
       if (Date.now() - startedMs >= NET780_WATCH_BUDGET_MS) break;
       tried++;
@@ -3369,11 +3386,9 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
         await this.saveNet780Analysis(db, op.operation_no, JSON.stringify(analysis.ways), JSON.stringify(analysis.origin), null);
       } catch (err) {
         // ログインし直しても切れた = この回は何をやっても同じ。運行のせいではないので回数に数えない
-        if (err instanceof VenusSessionExpiredError) {
-          failed++;
-          break;
-        }
         failed++;
+        sessionLost = err instanceof VenusSessionExpiredError;
+        if (sessionLost) break;
         await this.saveNet780Analysis(db, op.operation_no, null, null, describeUnknownError(err).slice(0, 300));
       }
     }
@@ -3381,6 +3396,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
       JSON.stringify({
         net780_watch: "done",
         comp_id: account.comp_id,
+        session_lost: sessionLost,
         date,
         expired,
         tried,
@@ -3393,6 +3409,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
         theearth_kicked: jobState.logins.some((l) => l.kicked),
       }),
     );
+    return !sessionLost && tried < pending.length;
   }
 
   /**
@@ -13920,6 +13937,7 @@ export class DtakoScraperRelayDO extends DurableObject<RelayEnv> {
    * これまで通り必要)。 */
   private async runQueuedScrapeJob(item: QueuedScrapeItem): Promise<void> {
     if (item.kind === "etc_card_rescan") return this.runQueuedEtcCardRescan(item);
+    if (item.kind === "net780_watch") return this.runQueuedNet780Watch(item);
     const account = await this.resolveAccount(item.compId);
     if (!account) {
       await recordScrapeJob(this.ctx.storage, item.jobKey, {

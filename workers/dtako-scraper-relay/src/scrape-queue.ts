@@ -157,7 +157,29 @@ export interface QueuedEtcCardRescanItem {
   progress?: RescanProgress;
 }
 
-export type QueuedScrapeItem = QueuedDtakoScrapeItem | QueuedEtcCardRescanItem;
+/** NET780 の生データの取得と解析 (`net780-watch.ts`)。1 運行ずつ D1 に残すので、途中で死んでも済んだぶんは消えない。
+ * **メモリ上の `waitUntil` では 90 秒ほどで DO が片付けられ、黙って止まった** (2026-12-29)。 */
+export interface QueuedNet780WatchItem {
+  kind: "net780_watch";
+  /** 会社ごとに 1 つ ({@link hasNet780Watch} が重ねて積むのを断る)。 */
+  jobKey: "net780-watch";
+  compId: string;
+  /** 画面で選んだ帰庫の日。null = 定期の範囲 */
+  date: string | null;
+  /** 受け付けた時刻 (ISO)。続きの回は、これより後に試した運行を飛ばす。 */
+  acceptedAt: string;
+  /** 時間切れの続き (運行の一覧は読み直さない)。 */
+  resume?: boolean;
+}
+
+export type QueuedScrapeItem = QueuedDtakoScrapeItem | QueuedEtcCardRescanItem | QueuedNet780WatchItem;
+
+/** NET780 の取得と解析が、待っているか走っているか。 */
+export async function hasNet780Watch(storage: QueueStorage): Promise<boolean> {
+  const queue = (await storage.get<QueuedScrapeItem[]>(SCRAPE_QUEUE_KEY)) ?? [];
+  const running = await storage.get<QueuedScrapeItem>(SCRAPE_RUNNING_KEY);
+  return [...queue, running].some((i) => i?.kind === "net780_watch");
+}
 
 export function etcCardRescanJobKey(id: number): string {
   return `etc-card-rescan:${id}`;
@@ -477,6 +499,13 @@ export async function recoverOrphan(storage: QueueStorage): Promise<OrphanRecove
     await storage.delete(SCRAPE_RUNNING_KEY);
     console.error(JSON.stringify({ scrape_orphan: "etc_card_rescan_interrupted", job: running.jobKey }));
     return { recovered: null, failed: null, interruptedRescan: running, interruptedAfterIngest: null };
+  }
+
+  if (running.kind === "net780_watch") {
+    // 積み直さない。残りは D1 にあり、次の定期の回 (か「今すぐ調べる」) が拾う
+    await storage.delete(SCRAPE_RUNNING_KEY);
+    console.error(JSON.stringify({ scrape_orphan: "net780_watch_interrupted", job: running.jobKey }));
+    return { recovered: null, failed: null, interruptedRescan: null, interruptedAfterIngest: null };
   }
 
   const record = await storage.get<ScrapeJobRecord>(SCRAPE_JOB_KEY_PREFIX + running.jobKey);
