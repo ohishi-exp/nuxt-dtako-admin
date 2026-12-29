@@ -45,6 +45,8 @@ const driverNames = ref(new Map<string, string>())
 const candidates = computed(() => (data.value?.operations ?? []).flatMap(op =>
   (op.ways ?? []).filter(w => w.verdict === 'candidate').map(way => ({ op, way })),
 ))
+/** 経路を開いている操作 */
+const track = ref<{ operationNo: string, start: string, end: string } | null>(null)
 const analyzed = computed(() => data.value?.operations.filter(o => o.ways).length ?? 0)
 const waiting = computed(() => data.value?.operations.filter(o => !o.ways && !o.error).length ?? 0)
 const failed = computed(() => data.value?.operations.filter(o => !o.ways && o.error) ?? [])
@@ -86,6 +88,7 @@ async function load() {
   loading.value = true
   loadError.value = null
   data.value = null
+  track.value = null
   try {
     data.value = await $fetch<WaysResponse>('/restraint-api/net780-ways', {
       query: { month: month.value },
@@ -175,13 +178,21 @@ onMounted(() => {
               <td class="pr-4">{{ way.start_kmh === null ? '-' : `${Math.round(way.start_kmh)} km/h` }}</td>
               <td class="pr-4">{{ Math.round(way.max_kmh) }} km/h</td>
               <td class="pr-4">{{ duration(way.off_route_over_secs) }}</td>
-              <td class="pr-4">
+              <td class="pr-4 space-x-3">
+                <button
+                  type="button"
+                  class="text-blue-600 dark:text-blue-400 hover:underline"
+                  data-test="track"
+                  @click="track = { operationNo: op.operation_no, start: way.start, end: way.end }"
+                >
+                  経路
+                </button>
                 <a
                   :href="`https://www.google.com/maps?q=${way.lat},${way.lon}`"
                   target="_blank"
                   rel="noopener"
                   class="text-blue-600 dark:text-blue-400 hover:underline"
-                >地図</a>
+                >押した地点</a>
               </td>
               <td>
                 <NuxtLink :to="`/operations/${op.operation_no}`" class="text-blue-600 dark:text-blue-400 hover:underline">
@@ -207,5 +218,13 @@ onMounted(() => {
         出典: 国土数値情報 (高速道路時系列データ {{ data.highway_year }} 年) (国土交通省)、© OpenStreetMap contributors (ODbL) を加工して作成
       </p>
     </template>
+
+    <WayButtonTrack
+      v-if="track"
+      :operation-no="track.operationNo"
+      :start="track.start"
+      :end="track.end"
+      @close="track = null"
+    />
   </div>
 </template>

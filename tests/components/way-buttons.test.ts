@@ -19,7 +19,7 @@ const op = { operation_no: '2601050500000000000101', started_at: '2026-01-05 05:
 
 async function open(fetch: (url?: string, opts?: { body?: unknown }) => Promise<unknown>) {
   vi.stubGlobal('$fetch', vi.fn(fetch))
-  const w = mount(WayButtonsPage, { global: { stubs: { ...NUXT_UI_PAGE_STUBS, UInput: { props: ['modelValue', 'type'], emits: ['update:modelValue'], template: '<input :type="type" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)">' }, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } } })
+  const w = mount(WayButtonsPage, { global: { stubs: { ...NUXT_UI_PAGE_STUBS, WayButtonTrack: { props: ['operationNo', 'start', 'end'], template: '<div data-test="panel" @click="$emit(\'close\')">{{ operationNo }} {{ start }} {{ end }}</div>' }, UInput: { props: ['modelValue', 'type'], emits: ['update:modelValue'], template: '<input :type="type" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)">' }, NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } } })
   await flushPromises()
   return w
 }
@@ -38,12 +38,17 @@ describe('/way-buttons', () => {
     expect(w.find('[data-test="summary"]').text()).toMatch(/調べた運行 1 件 ・ 確認候補 1 回\s*・ これから調べる運行 1 件\s*・ 生データを取れていない運行 1 件/)
     const rows = w.findAll('tbody tr')
     expect(rows).toHaveLength(1)
-    expect(rows[0]!.findAll('td').map(td => td.text())).toEqual([
-      '2026-01-05 09:01:40', '山田 太郎・12', '専用', '62 km/h', '80 km/h', '1分39秒', '地図', '詳細',
+    expect(rows[0]!.findAll('td').map(td => td.text().replace(/\s+/g, ' '))).toEqual([
+      '2026-01-05 09:01:40', '山田 太郎・12', '専用', '62 km/h', '80 km/h', '1分39秒', '経路 押した地点', '詳細',
     ])
     expect(rows[0]!.findAll('a').map(a => a.attributes('href'))).toEqual([
       'https://www.google.com/maps?q=35,139', `/operations/${op.operation_no}`,
     ])
+    expect(w.find('[data-test="panel"]').exists()).toBe(false)
+    await rows[0]!.find('[data-test="track"]').trigger('click')
+    expect(w.find('[data-test="panel"]').text()).toBe(`${op.operation_no} 2026-01-05 09:01:40 2026-01-05 09:03:40`)
+    await w.find('[data-test="panel"]').trigger('click')
+    expect(w.find('[data-test="panel"]').exists()).toBe(false)
     expect(w.find('details').text()).toContain('13: 一覧にありません')
     expect(w.text()).toContain('2026 年以降に開通した専用道')
   })
