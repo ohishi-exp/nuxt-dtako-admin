@@ -53,6 +53,8 @@ WARN_KMH, MAX_GAP_SECS = 65, 150
 #: 2 点の間の同じ名前の道を拾うときの余白 (度。約 200m)
 PAD = 0.002
 DECIDED = {"out": 4, "ok": 5}
+#: 同じ道が 2 つの地方から来たとき、どちらの出所を採るか (大きいほう)
+RANK = {1: 4, 2: 3, 4: 2, 5: 2, 3: 1, 0: 0}
 #: 「点・線・面コード」の線
 LINE = "2"
 #: タイル 1 枚の幅 (1e-5 度)。relay の `net780-limits.ts` の `TILE` と同じ
@@ -277,8 +279,10 @@ def main():
         for roads, limited in pool.map(region_roads, [(work, links, r, decisions) for r in regions]):
             total, police = total + len(roads), police + limited
             for way, road in roads.items():
+                # 県境の道は両隣の地方に入っていて、警察の規制は片方の県にしか無い。詳しいほうを残す
                 for tile in tiles_of(road[3]):
-                    tiles[tile][way] = road
+                    if way not in tiles[tile] or RANK[road[1]] > RANK[tiles[tile][way][1]]:
+                        tiles[tile][way] = road
     # 配布の形が変わって中身が痩せたものを、今のデータに上書きしない (2026-12-29 は 90 万本・うち警察 45 万本)
     if not only and (total < 700_000 or police < 350_000):
         raise SystemExit(f"少なすぎます: 道 {total} 本、うち警察の制限 {police} 本")

@@ -25,10 +25,8 @@ interface WayUse {
   judge?: 'out' | 'ok' | 'unknown'
   /** 人の印を使わず、道路データだけで判定した結果 */
   data_judge?: 'out' | 'ok' | 'unknown'
-  /** 道路データだけでは決まらない道 (`/way-button-roads` で決めると取り込まれる) */
-  data_unknown_roads?: string[]
-  /** 制限速度が分からなかった道の名前 */
-  unknown_roads?: string[]
+  /** 超えた所のうち、制限速度の書いていない道 (60km/h とみなす。例外は `/way-button-roads` で決める) */
+  unspecified_roads?: string[]
 }
 interface WayOperation {
   operation_no: string
@@ -85,14 +83,14 @@ const tab = ref<(typeof TABS)[number]['key']>('open')
 /** 北海道 (青森の下北半島は除く。relay の `net780-review.ts` の `inHokkaido` と同じ)。一般道でも 65km/h を超えて流れるので、印が無くても「無視」に入れる。 */
 const inHokkaido = ({ lat, lon }: WayUse) => lat !== null && lon !== null && (lat > 41.56 || (lat > 41.35 && lon < 140.8))
 /** 今の区分。人が付けた印が先 */
-const statusOf = ({ way, review }: Candidate): (typeof TABS)[number]['key'] => (review?.status === 'remember' && way.data_judge === 'out' && !way.data_unknown_roads?.length ? 'remembered' : review?.status) ?? (inHokkaido(way) ? 'ignore' : way.judge === 'out' ? 'confirmed' : way.judge === 'ok' ? 'false_positive' : 'open')
+const statusOf = ({ way, review }: Candidate): (typeof TABS)[number]['key'] => (review?.status === 'remember' && way.data_judge === 'out' ? 'remembered' : review?.status) ?? (inHokkaido(way) ? 'ignore' : way.judge === 'out' ? 'confirmed' : way.judge === 'ok' ? 'false_positive' : 'open')
 /** 印が無いのに未確認でない理由 */
 function autoReason({ way, review }: Pick<Candidate, 'way' | 'review'>): string {
   if (review) return ''
   if (inHokkaido(way)) return '北海道のため自動'
-  if (way.judge === 'out') return '制限 65km/h 以下の道か「要記憶」の道で超えたため自動'
+  if (way.judge === 'out') return '制限 65km/h 以下の道で超えたため自動'
   if (way.judge === 'ok') return '押してよい道だけで超えたため自動'
-  return way.unknown_roads?.length ? `制限速度の分からない道: ${way.unknown_roads.join('・')}` : ''
+  return way.judge === 'unknown' ? '近くに主な道が見つからない所で超えています (新しい専用道かもしれません)' : ''
 }
 /** 確認済み・要記憶・記憶済み。どちらも「検知は正しい」の印 */
 const outs = computed(() => candidates.value.filter(c => ['confirmed', 'remember', 'remembered'].includes(statusOf(c))))
@@ -105,13 +103,11 @@ const outsByDriver = computed(() => {
   }
   return [...count].sort((a, b) => b[1] - a[1])
 })
-/** 「要記憶」「誤検知」の印で、まだ道路データに入っていない道 */
-const roadsToDecide = ({ way, review }: Pick<Candidate, 'way' | 'review'>) =>
-  review?.status === 'remember' || review?.status === 'false_positive' ? way.data_unknown_roads ?? [] : []
+/** 「誤検知」の印が付いた、制限速度の書いていない道。押してよい道か確かめて決める */
+const roadsToDecide = ({ way, review }: Pick<Candidate, 'way' | 'review'>) => review?.status === 'false_positive' ? way.unspecified_roads ?? [] : []
 /** 印と道路データの食い違い */
 function dataNote({ way, review }: Pick<Candidate, 'way' | 'review'>): string {
-  if (way.data_unknown_roads?.length) return ''
-  if (review?.status === 'false_positive' && way.data_judge === 'out') return '道路データの制限速度ではアウト (印を優先)'
+  if (review?.status === 'false_positive' && way.data_judge === 'out' && !way.unspecified_roads?.length) return '道路データの制限速度ではアウト (印を優先)'
   if (review?.status === 'remember' && way.data_judge === 'ok') return '道路データの制限速度では押してよい道 (印を優先)'
   return ''
 }
@@ -342,9 +338,8 @@ onMounted(() => {
     <p class="text-sm text-gray-500 dark:text-gray-400 mb-4">
       「専用」「高速」を押してから切るまで一度も自動車専用道に乗らず、65km/h (一般道の警告の設定値) を 5 秒以上超えた操作の一覧です。
       手前で押した・降りた後に切り忘れた操作は出ません。終わった運行を 6 時間ごとに調べて足しています。
-      制限 65km/h 以下の道で超えたら自動で「確認済み」(アウト)、制限 70km/h 以上の道だけなら自動で「誤検知」に入ります。
-      制限速度の分からない道は「未確認」に出ます。「要記憶」(一般道) か「誤検知」(押してよい道) を付けると、同じ所を走った操作は自動で決まります。
-      「道の検証」で決めた道は週 1 回、全国の道路データに取り込まれ、道の区間ごとに効きます。道が全部決まった「要記憶」は「記憶済み」に移ります。北海道は「無視」です。
+      制限 65km/h 以下の道と、制限速度の指定が無い一般道 (法定 60km/h) で超えたら自動で「確認済み」(アウト)、制限 70km/h 以上の道だけなら自動で「誤検知」に入ります。
+      間違ってアウトになったら「誤検知」を付けてください。同じ所を走った操作も外れます。北海道は「無視」です。
     </p>
 
     <div class="flex items-end gap-3 mb-4">

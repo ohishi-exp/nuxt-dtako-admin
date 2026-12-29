@@ -45,7 +45,7 @@ describe('/way-button-roads', () => {
     }))
     const w = await open('国道B')
     const list = () => w.findAll('[data-test="road"]').map(r => r.text().replace(/\s+/g, ' '))
-    expect(list()).toEqual(['国道A要記憶 1 ・ 誤検知 1印が割れている', '国道B要記憶 1 ・ 誤検知 0未決定'])
+    expect(list()).toEqual(['国道A記憶 1 ・ 誤検知 1印が割れている', '国道B記憶 1 ・ 誤検知 0未決定'])
     expect(calls.at(-1)!.query).toEqual({ road: '国道B' })
     expect(w.find('[data-test="take"]').text()).toBe('取り込む区間 0.9 km') // 制限の書いてある区間は数えない
 
@@ -69,7 +69,7 @@ describe('/way-button-roads', () => {
   it('決める必要の無い道のリンクは、そう書いて一覧を残す', async () => {
     vi.stubGlobal('$fetch', vi.fn(async () => ({ version: null, roads: [{ road: '国道A', marks: [mark('1', 'remember')] }] })))
     const w = await open('X')
-    expect(w.find('[data-test="unknown-road"]').text()).toContain('「X」は、決める必要がありません')
+    expect(w.find('[data-test="unknown-road"]').text()).toContain('「X」に「誤検知」の印はありません')
     expect(w.findAll('[data-test="road"]')).toHaveLength(1)
   })
 
